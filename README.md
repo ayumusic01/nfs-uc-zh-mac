@@ -16,7 +16,7 @@ PowerPC 代码由 [ReXGlue](https://github.com/rexglue/rexglue-sdk) 预先翻译
 | 语言 / 存档 | 繁体中文（`kernel.user_language = 8`）；沿用 `~/Library/Application Support/nfsuc/user` 下的存档 |
 | 启动 / 流程 | 标题画面 → 读档 → 开场过场（片头字幕、海面、警车追逐）→ 暂停地图 → 高速公路警匪追逐，可正常游玩 |
 | 帧率 | 稳定 60 FPS（360 版 NTSC 60 Hz 垂直消隐节奏），GPU 约 13 ms/帧、占用约 70% |
-| 垂直同步 | 默认开启，且在宿主基线参数里钉死 `--metal_allow_tearing=false`（`CAMetalLayer.displaySyncEnabled = true`） |
+| 帧节奏 / 垂直同步 | 与 XeniOS 2.4.12 默认一致：`--metal_allow_tearing=true`（不锁 CAMetalLayer vsync）+ `--framerate_limit=60 --framerate_limit_screen=true` 做 60 FPS 节拍器；重场景 GPU 单帧略超 16.7 ms 时平滑降帧而不是掉成 33 ms 阶梯（60 fps 时基本无撕裂） |
 | 画质 | 原生 1280×720 渲染 + MetalFX 空间超分到 2560×1440 + FXAA + 16x 各向异性过滤（`--anisotropic_override=5`） |
 | 音频 / 输入 | RemoteIO 低延迟音频；SDL3 HID 手柄，支持键鼠映射（`--hid.mnk_mode=true`） |
 | 调试 HUD | 系统 Metal 性能 HUD（FPS / 帧时间 / GPU / MetalFX）**默认开启**；`NFSUC_METAL_HUD=0` 关闭 |
@@ -211,7 +211,7 @@ cd .. && python3 package_app.py
 | `NFSUC_NO_LOG_REDIRECT=1` | 不把 stdout/stderr 重定向到日志文件（从终端调试用） |
 | `NFSUC_HIDE_CURSOR=0` | 不自动隐藏系统鼠标光标（默认：游戏为前台应用时隐藏，切到别的应用自动恢复） |
 | `NFSUC_METAL_ISO=/path/x.iso` | 覆盖游戏镜像路径（默认用 `.app` 自带的） |
-| `REX_METAL_OPTIONS` | 追加 / 覆盖 Metal 驱动参数（默认见 `main.cpp`：`--async_shader_compilation=false --metal_prebuild_stored_pipelines=true --metal_presenter_use_metalfx=true --postprocess_antialiasing=fxaa --anisotropic_override=5 --metal_allow_tearing=false`） |
+| `REX_METAL_OPTIONS` | 追加 / 覆盖 Metal 驱动参数（默认见 `main.cpp`：`--async_shader_compilation=true --metal_prebuild_stored_pipelines=true --metal_presenter_use_metalfx=true --postprocess_antialiasing=fxaa --anisotropic_override=5 --occlusion_query=fast --metal_allow_tearing=true --framerate_limit=60 --framerate_limit_screen=true`；追加在基线之后，同名参数后者生效） |
 | `NFSUC_GPU_DRIVER=vulkan` | 诊断用：改用 Vulkan（MoltenVK）驱动 |
 | `NFSUC_PAD_FILE=/tmp/pad.txt` | 自动化测试：从文件读 16 位十六进制按键掩码注入手柄（`0010`=START，`1000`=A，`2000`=B…） |
 | `NFSUC_TRACE_FILES=1` / `NFSUC_TRACE_EXIT=1` / `NFSUC_TRACE_HOOKS=1` / `NFSUC_TRACE_INPUT=1` / `NFSUC_TRACE_FIBER=1` / `NFSUC_TRACE_STATE=1` / `NFSUC_METAL_DUMP_MOUNTS=1` 等 | 各类跟踪输出到 stderr 日志 |
@@ -277,7 +277,7 @@ macOS 的游戏模式由系统（`gamepolicyd`）决定，应用侧只需满足 
 - 应用未经 Apple 公证：从网络下载的 DMG 首次打开需右键「打开」或去隔离标记（见「分享给朋友」），应用本身为 adhoc 签名。
 - 在 `/Applications` 内以 adhoc 签名运行时，系统 Metal HUD 仍显示 `Game Mode: Off`（应用侧条件已全部满足，详见「关于游戏模式」）；不影响 60 fps 游玩。
 - `.app` 8.8 GB，构建时需要预留约 20 GB 空间（`game/` 5.1 GB + `iso_src/` 5.1 GB + ISO 5.4 GB + 构建目录）。
-- 首次进入新场景会有少量着色器预热开销（`--async_shader_compilation=false` 用首帧同步编译换全程不卡顿）。
+- 已存管线由 `--metal_prebuild_stored_pipelines=true` 在启动时预建；遇到全新着色器时走异步编译（`--async_shader_compilation=true`），个别新特效可能晚几帧出现，但不会阻塞比赛帧。
 
 ## 许可与致谢
 

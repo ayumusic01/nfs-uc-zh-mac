@@ -64,17 +64,25 @@ static fs::path ResolveGameRoot() {
 }
 
 static void ConfigureMetalOptions() {
-  // Same renderer options as the NFS16 Metal port: MetalFX upscaling, FXAA,
-  // anisotropic override, synchronous shader compilation on first use and
-  // prebuild of stored pipelines. REX_METAL_OPTIONS from the environment wins.
+  // Renderer baseline aligned with XeniOS 2.4.12 defaults:
+  //  - occlusion_query=fast: cached query results, no CPU<->GPU sync on
+  //    EVENT_WRITE_ZPD (the driver's own default is "strict", which stalls
+  //    complex scenes).
+  //  - async_shader_compilation=true: new shaders build on the compile
+  //    threads instead of blocking the guest frame.
+  //  - metal_allow_tearing=true + framerate_limit=60 + _screen=true: present
+  //    immediately and let the 60 fps limiter pace frames.  With CAMetalLayer
+  //    vsync on, a 17-22 ms frame misses a vblank and snaps to 33 ms (36 fps
+  //    with visible judder); this is why XeniOS stays smooth in busy races.
+  //  - MetalFX spatial upscaling, FXAA, 16x anisotropic filtering and stored
+  //    pipeline prebuild keep parity with the previous image quality.
+  // REX_METAL_OPTIONS from the environment is appended (later flags win).
   std::string base =
-      "--async_shader_compilation=false --metal_prebuild_stored_pipelines=true "
+      "--async_shader_compilation=true --metal_prebuild_stored_pipelines=true "
       "--metal_presenter_use_metalfx=true --postprocess_antialiasing=fxaa "
       "--anisotropic_override=5 "
-      // Vertical sync stays on: CAMetalLayer.displaySyncEnabled is left at its
-      // default (true) because metal_allow_tearing is pinned to false, so
-      // presents are paced by the display and never tear.
-      "--metal_allow_tearing=false";
+      "--occlusion_query=fast "
+      "--metal_allow_tearing=true --framerate_limit=60 --framerate_limit_screen=true";
   if (const char* given = std::getenv("REX_METAL_OPTIONS"); given && *given) {
     base += " ";
     base += given;

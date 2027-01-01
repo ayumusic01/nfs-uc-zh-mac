@@ -115,10 +115,10 @@ switch (ctx.ctr.u32) {
 ## 3. 图形：Xenos → Metal
 
 - **命令流**：游戏向 GPU 提交的是 Xbox 360 的 PM4 命令包（绘制、同步、常量、纹理、EDRAM 写回），而不是 Vulkan/D3D 调用。`librexgpu-xenos-metal.dylib` 解析这些包并转换成 Metal 编码器调用：创建纹理/缓冲、渲染管线状态（MRT、混合、深度、模板、采样状态）、render pass、以及 EDRAM 模拟。
-- **着色器**：Xenos 使用非标准 GPU 微码（顶点/像素着色器各一套 ISA）。驱动把微码反汇编并翻译成 Metal 着色器（AIR），首次使用时编译；宿主用 `--async_shader_compilation=false --metal_prebuild_stored_pipelines=true` 把编译挪到首帧，避免比赛中途卡顿。
+- **着色器**：Xenos 使用非标准 GPU 微码（顶点/像素着色器各一套 ISA）。驱动把微码反汇编并翻译成 Metal 着色器（AIR），首次使用时编译；宿主用 `--metal_prebuild_stored_pipelines=true --async_shader_compilation=true`（对齐 XeniOS 2.4.12 默认）预建已存管线，新着色器后台异步编译，避免比赛中途阻塞。
 - **tiling / EDRAM**：360 的 10 MB EDRAM 与 32×32 tile 在 Metal 上用 offscreen target + resolve 模拟。日志里的 `Strip merge: tiling session 0 of the frame failed 4 times in a row (a strip-own resolve not from one strip-merged render target)` 就是遇到无法合并的 tiling 组合时退回常规路径，属于预期行为。
 - **呈现**：guest 输出 1280×720 → `metal_presenter_use_metalfx=true` 做 MetalFX 空间超分到请求尺寸（2560×1440 窗口/全屏）→ `postprocess_antialiasing=fxaa` → `CAMetalLayer` 上屏。
-- **垂直同步**：驱动的 `metal_allow_tearing` 选项描述是 "Disable CAMetalLayer vsync…"。它默认 false（即 `displaySyncEnabled=true`）；宿主又在 `REX_METAL_OPTIONS` 基线里显式写死 `--metal_allow_tearing=false`，所以即使驱动默认值改变也保持同步。配合游戏自身的 60 Hz NTSC vblank 节奏，HUD 的 Frame Interval 稳定在 16.67 ms。
+- **帧节奏**：驱动的 `metal_allow_tearing` 选项描述是 "Disable CAMetalLayer vsync…"。最初宿主按 NFS16 配方写死 `--metal_allow_tearing=false`（严格垂直同步）；后来排查复杂场景掉帧时发现这会和 XeniOS 的表现不一致，已改为 XeniOS 2.4.12 默认组合 `--metal_allow_tearing=true --framerate_limit=60 --framerate_limit_screen=true`（详见第 13 节）。
 - **系统 Metal HUD**：`MTL_HUD_ENABLED=1` 环境变量让 Metal 框架自己画性能叠加层（不需要游戏/驱动支持），实测显示 FPS、Frame Interval、GPU ms、MetalFX 缩放来源。
 
 ## 4. 内存与访存异常
@@ -185,3 +185,13 @@ ReX 的 SDL3 UI 从不隐藏系统指针，全屏游戏时箭头停在画面中�
 - 结果 7,249,901,715 字节（约 6.75 GB），SHA-256 `667500171e6c9085d0673ee36dbf8e2aa01740cdd9727a3afc22288056acc731`。压缩率有限（8.8 GB → 6.75 GB）是因为主体是已压缩的游戏资源（ISO + 3.6 GB 高清缓存）。
 - 验证：`hdiutil verify` 通过；挂载为只读卷后 `codesign --verify --deep --strict` 通过；把 `.app` 从挂载卷 `ditto` 到模拟的新机器 Applications 目录（5 分 45 秒），以全新空 `HOME` 启动，缓存自动播种 3.6 GB、进入载入画面 60 fps，应用目录无新增文件，签名保持有效。
 - UDBZ 的代价是读取慢（顺序读约 17–25 MB/s，bzip2 解压单线程），只影响首次拖拽安装时间（5–6 分钟）；如更在意安装速度可把脚本里的 `UDBZ` 换成 `UDZO`（zlib -9）或 `ULFO`（LZFSE，最快，体积略大）。
+
+## 13. 复杂场景掉帧修复（对齐 XeniOS 默认）
+
+用户反馈同一场比赛复杂场景下本 app 比 XeniOS 2.4.12 掉帧严重。对照运行日志（`~/Library/Application Support/NFSUndercoverMetal/logs/nfsuc_metal_stderr.log`）与 XeniOS 默认配置定位到三点：
+
+- **vsync 阶梯**：旧基线写死 `--metal_allow_tearing=false` 且没有 `framerate_limit`。重场景每帧 GPU 约 22 ms（日志 `GPU busy 78–87%`、`longest 37 ms`、`0 over 50 ms`），严格 vsync 下错过一个 vblank 就直接变成 33 ms 一帧（日志 fps 36–46 抖动）；XeniOS 用 `metal_allow_tearing=true` + `framerate_limit=60` 立即呈现，同样 GPU 负载下平滑出 45–55 fps。
+- **遮挡查询 strict**：驱动 cvar `occlusion_query` 默认 `"strict"`（CPU 等 GPU 返回真实结果），XeniOS 2.4.12 默认 `"fast"`（写缓存结果不等待）。重场景 `waited on GPU 65–70%`，改为 fast 后菜单场景同一 GPU 负载下 `waited on GPU` 降为 0%。
+- **同步着色器编译**：旧基线 `--async_shader_compilation=false`；XeniOS 默认 true（`async_shader_skip_draws`/`async_shader_vs_interpreter` 也是 true）。本次重场景稳态 0 compiles，但首次出现新特效会同步编译卡顿。
+
+最终基线：`--async_shader_compilation=true --metal_prebuild_stored_pipelines=true --metal_presenter_use_metalfx=true --postprocess_antialiasing=fxaa --anisotropic_override=5 --occlusion_query=fast --metal_allow_tearing=true --framerate_limit=60 --framerate_limit_screen=true`。实测启动后 `Metal: renderer options` 回显一致，菜单 GPU busy 72–79% 时 60.0 fps、`longest 18 ms`、`waited on GPU 0%`（改前同场景 `waited on GPU 53–61%`）。画质选项（MetalFX、FXAA、16x AF）未变。
