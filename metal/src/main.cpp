@@ -445,8 +445,8 @@ void CursorAutoHideTimer(CFRunLoopTimerRef, void* info) {
     NfsucObjcId win = NfsucObjcMsg0(app, "mainWindow");
     if (!win) win = NfsucObjcMsg0(app, "keyWindow");
     if (win) {
-      static constexpr const char kWindowTitle[] = "极品飞车12：无间风云";
-      // kWindowTitle above encodes "极品飞车12：无间风云" (UTF-8).
+      // ASCII on purpose: a non-ASCII window/bundle name keeps Game Mode off.
+      static constexpr const char kWindowTitle[] = "NFS Undercover";
       NfsucObjcId cur = NfsucObjcMsg0(win, "title");
       const char* cur_utf8 =
           cur ? static_cast<const char*>(NfsucObjcMsg0(cur, "UTF8String")) : nullptr;

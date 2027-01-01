@@ -172,8 +172,9 @@ ReX 的 SDL3 UI 从不隐藏系统指针，全屏游戏时箭头停在画面中�
 
 宿主在 `PrepareHostEnvironment()` 中先 `dlopen` 本包的 `librexgpu-xenos-metal.dylib`，通过 `dlsym("_ZN5cvars8log_fileE")` 取得该 `std::string` 并写入 `~/Library/Application Support/NFSUndercoverMetal/logs/rexgpu-xenos-metal.log`，之后 `app.Init` 才真正初始化 GPU 驱动。效果：驱动日志不再写进 `.app/Contents/MacOS/`，应用运行后 `codesign --verify --deep --strict` 仍通过（此前每次运行都会因新增 `rexgpu-xenos-metal.log` 导致 `a sealed resource is missing or invalid`）。
 
-## 11. 应用与窗口名称本地化
+## 11. 应用与窗口名称（最终定为 ASCII）
 
-- 应用包名、`CFBundleName`、`CFBundleDisplayName` 统一为 `极品飞车12：无间风云`（`CFBundleIdentifier` 保持 `com.native.nfsuc.undercover.metal`，存档/支持目录路径不变）。菜单栏与 LaunchServices 显示名因此为中文游戏名。
-- 窗口标题在宿主 `CursorAutoHideTimer` 里通过 AppKit `-[NSWindow setTitle:]`（`NSString stringWithUTF8String:`，UTF-8 字面量）设为 `极品飞车12：无间风云`，取代 ReX UI 默认的 `<app_name> [rexglue-v0.13.1-Release]`；每次 tick 比较当前标题，被重置会自动改回。
-- 注意：`CFBundleName` 为非 ASCII 后，之前在 `/tmp` 克隆测试里观察到的 Game Mode 点亮条件可能受影响（当时测到中文 `CFBundleName` 不亮、ASCII `NFSUC` 才亮）；`/Applications` 下 adhoc 副本原本就是 Off，不受此改动影响。
+- 应用包名、`CFBundleName`、`CFBundleDisplayName` 与窗口标题统一为 ASCII 的 `NFS Undercover`（`CFBundleIdentifier` 保持 `com.native.nfsuc.undercover.metal`，存档/支持目录路径不变）。菜单栏、Dock、LaunchServices 显示名与窗口标题因此都是英文。
+- 窗口标题在宿主 `CursorAutoHideTimer` 里通过 AppKit `-[NSWindow setTitle:]`（`NSString stringWithUTF8String:`）设为 `NFS Undercover`，取代 ReX UI 默认的 `<app_name> [rexglue-v0.13.1-Release]`；每次 tick 比较当前标题，被重置会自动改回。
+- 曾把包名、`CFBundleName`、`CFBundleDisplayName` 与窗口标题改为中文 `极品飞车12：无间风云`，但复测确认：非 ASCII 的 `CFBundleName` 会阻止 macOS 点亮游戏模式（`/tmp` 克隆测试里中文名 Game Mode Off、ASCII 名 On），而 `/Applications` 内 adhoc 副本即使全 ASCII 也仍是 Off。
+- 最终决定：全部改回 ASCII（`NFS Undercover.app`），用户接受英文游戏名与标题栏，换取在非 `/Applications` 路径或未来正式签名后能正常点亮游戏模式。改名后已复测：签名有效、无包内日志、`NFSUC_WINDOW_TITLE=set`、60 fps 稳定、`/Applications` 内 Game Mode 仍为 Off（与预期一致）。

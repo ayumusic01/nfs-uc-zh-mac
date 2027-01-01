@@ -21,7 +21,7 @@ PowerPC 代码由 [ReXGlue](https://github.com/rexglue/rexglue-sdk) 预先翻译
 | 音频 / 输入 | RemoteIO 低延迟音频；SDL3 HID 手柄，支持键鼠映射（`--hid.mnk_mode=true`） |
 | 调试 HUD | 系统 Metal 性能 HUD（FPS / 帧时间 / GPU / MetalFX）**默认开启**；`NFSUC_METAL_HUD=0` 关闭 |
 | 游戏模式 | 已声明 `LSApplicationCategoryType=games` + `GCSupportsGameMode` + `LSSupportsGameMode`，并自动进入原生全屏 Space；是否点亮由 macOS GamePolicy 决定（见「关于游戏模式」） |
-| 应用 | `极品飞车12：无间风云.app`，bundle id `com.native.nfsuc.undercover.metal`，adhoc 签名；`CFBundleExecutable` 直接是 `nfsuc`（无脚本包装） |
+| 应用 | `NFS Undercover.app`（应用名 / 菜单栏 / 窗口标题均为 ASCII，为游戏模式判定让路），bundle id `com.native.nfsuc.undercover.metal`，adhoc 签名；`CFBundleExecutable` 直接是 `nfsuc`（无脚本包装） |
 | 日志 / 支持目录 | `~/Library/Application Support/NFSUndercoverMetal/`（`logs/`、`cache/`、`metadata/`），由宿主 `PrepareHostEnvironment()` 处理 |
 
 ## 架构一览
@@ -186,7 +186,7 @@ python3 tools/extract_cache.py --game-root game \
 cd build_assets && swift make_icon.swift icon_1024.png           # 画 1024 底图
 # 用 sips 生成全尺寸 iconset，再 iconutil -c icns AppIcon.iconset -o AppIcon.icns
 cd .. && python3 package_app.py
-# 生成 /Applications/极品飞车12：无间风云.app 并 adhoc 签名
+# 生成 /Applications/NFS Undercover.app 并 adhoc 签名
 ```
 
 `package_app.py` 会把 `metal/build/nfsuc`、18 个 dylib、`nfsuc_zh.iso`、`guest_cache`、`AppIcon.icns` 一起塞进 `.app`，`CFBundleExecutable` 直接指向 `nfsuc`（不再用 shell 包装脚本：包装脚本 `exec` 别的二进制会让 LaunchServices / gamepolicyd 对"游戏进程"的识别与游戏模式失效），结尾 `codesign --force --sign -`。
@@ -234,11 +234,11 @@ macOS 的游戏模式由系统（`gamepolicyd`）决定，应用侧只需满足 
 3. 应用以**原生全屏 Space**（绿色按钮那种）全屏、处于最前台 —— 无边框满屏窗口不算；
 4. 游戏进程就是应用 bundle 的可执行文件（不能再套一层 `launch.sh` 去 `exec nfsuc`，否则会被当成"启动器 + 外部进程"）。
 
-本移植已全部满足：Info.plist 写入上述三个键（`CFBundleName` 用 ASCII 的 `NFSUC`，`CFBundleDisplayName` 保留中文名）；宿主在启动 2 秒后调用 AppKit `toggleFullScreen:` 进入原生全屏；bundle 可执行文件直接是 `nfsuc`。
+本移植已全部满足：Info.plist 写入上述三个键，应用名、`CFBundleName`、`CFBundleDisplayName` 与窗口标题统一用 ASCII 的 `NFS Undercover`（实测中文 `CFBundleName` 会阻止游戏模式点亮，因此放弃中文命名）；宿主在启动 2 秒后调用 AppKit `toggleFullScreen:` 进入原生全屏；bundle 可执行文件直接是 `nfsuc`。
 
 实测（macOS 27.3 / MacBook Air M4）：
 - 同一份 `.app` 复制到 `/tmp`（或带审计隔离的新路径）双击运行 → Metal HUD 显示 **Game Mode: On**，稳定 60 fps；
-- 装机在 `/Applications/极品飞车12：无间风云.app` 的这份 → 上述条件、系统登记（`lsregister` 显示 `Game Mode: capable` / `Game Mode: capable can-change`）全部满足，但 HUD 仍显示 **Game Mode: Off**，系统没有给出可见原因。说明这是 macOS GamePolicy 侧对 `/Applications` 中 adhoc 签名应用的额外判定，应用侧无法再强制。功能上影响很小：本游戏本身锁 60 fps 垂直同步，GPU 每帧仅 7–17 ms，无游戏模式也能稳定满帧。
+- 装机在 `/Applications/NFS Undercover.app` 的这份（全部改为 ASCII 名称后复测）→ 上述条件、系统登记（`lsregister` 显示 `Game Mode: capable` / `Game Mode: capable can-change`）全部满足，但 HUD 仍显示 **Game Mode: Off**，系统没有给出可见原因。说明这是 macOS GamePolicy 侧对 `/Applications` 中 adhoc 签名应用的额外判定，应用侧无法再强制（要真正点亮需 Developer ID 签名并公证）。功能上影响很小：本游戏本身锁 60 fps 垂直同步，GPU 每帧仅 7–17 ms，无游戏模式也能稳定满帧。
 
 ## 分享给朋友
 
@@ -248,14 +248,14 @@ macOS 的游戏模式由系统（`gamepolicyd`）决定，应用侧只需满足 
 - **必须按应用包成 zip / dmg 传**，保留包内权限与结构，例如：
 
   ```sh
-  ditto -c -k --keepParent "/Applications/极品飞车12：无间风云.app" ~/Desktop/nfsuc-zh-mac.zip
+  ditto -c -k --keepParent "/Applications/NFS Undercover.app" ~/Desktop/nfsuc-zh-mac.zip
   # 或者 hdiutil create -volname NFS_UC -srcfolder "/Applications/…app" -ov -format UDZO ~/Desktop/nfsuc-zh-mac.dmg
   ```
 
 - **Gatekeeper**：收到后先解压到 `/Applications`，再**右键 → 打开 → 仍要打开**（macOS 15 需到「系统设置 → 隐私与安全性 → 仍要打开」确认一次）；或先去掉隔离标记：
 
   ```sh
-  xattr -dr com.apple.quarantine "/Applications/极品飞车12：无间风云.app"
+  xattr -dr com.apple.quarantine "/Applications/NFS Undercover.app"
   ```
 
 - **首次启动**：先把 3.6 GB 高清缓存拷贝到 `~/Library/Application Support/NFSUndercoverMetal/cache/guest_cache`，会黑屏 30–60 秒再出画面，属正常。

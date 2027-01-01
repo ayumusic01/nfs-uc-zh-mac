@@ -4,8 +4,9 @@
 ReXGlue 0.13.1 runtime + XeniOS direct Metal driver (librexgpu-xenos-metal)
 + RemoteIO audio, statically recompiled game code (0.16.1 codegen function
 bodies to avoid the 0.13.1 bctr-switch codegen bug), embedded XSF ISO and HD
-guest cache.  Writes /Applications/极品飞车12：无间风云.app and
-ad-hoc signs it.
+guest cache.  Writes /Applications/NFS Undercover.app and ad-hoc signs it.
+All bundle names stay ASCII on purpose: a non-ASCII CFBundleName kept macOS
+from granting Game Mode to the app.
 """
 
 import os
@@ -23,7 +24,7 @@ ICON = ASSETS / "AppIcon.icns"
 GUEST_CACHE = (
     Path.home() / "Library" / "Application Support" / "NFSUndercoverMetal" / "cache" / "guest_cache"
 )
-APP_NAME = "极品飞车12：无间风云"
+APP_NAME = "NFS Undercover"
 APP = Path("/Applications") / (APP_NAME + ".app")
 BUNDLE_ID = "com.native.nfsuc.undercover.metal"
 
