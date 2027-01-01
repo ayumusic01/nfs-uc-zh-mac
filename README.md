@@ -245,11 +245,11 @@ macOS 的游戏模式由系统（`gamepolicyd`）决定，应用侧只需满足 
 `.app` 是自包含的，但它是 adhoc 签名（未经 Apple 公证），跨机器分发有两个注意点：
 
 - **系统与硬件**：仅 arm64（Apple Silicon），macOS 15.0 及以上（`nfsuc` 的最低系统版本，已用 `-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0` 固定）；朋友机器需预留约 15 GB 空间（应用 8.8 GB + 首次启动拷贝 3.6 GB 缓存 + 存档），不需要任何额外依赖（只链接系统框架）。
-- **必须按应用包成 zip / dmg 传**，保留包内权限与结构，例如：
+- **必须按应用包成 dmg 传**，保留包内权限与结构；仓库自带打包脚本（`.app` + `Applications` 快捷方式 + 使用说明，UDBZ 最高压缩）：
 
   ```sh
-  ditto -c -k --keepParent "/Applications/NFS Undercover.app" ~/Desktop/nfsuc-zh-mac.zip
-  # 或者 hdiutil create -volname NFS_UC -srcfolder "/Applications/…app" -ov -format UDZO ~/Desktop/nfsuc-zh-mac.dmg
+  ./tools/make_dmg.sh ~/Desktop/"NFS Undercover.dmg"
+  # 等价于：ditto -c -k --keepParent "/Applications/NFS Undercover.app" ... 也可，但推荐 DMG
   ```
 
 - **Gatekeeper**：收到后先解压到 `/Applications`，再**右键 → 打开 → 仍要打开**（macOS 15 需到「系统设置 → 隐私与安全性 → 仍要打开」确认一次）；或先去掉隔离标记：
@@ -261,9 +261,21 @@ macOS 的游戏模式由系统（`gamepolicyd`）决定，应用侧只需满足 
 - **首次启动**：先把 3.6 GB 高清缓存拷贝到 `~/Library/Application Support/NFSUndercoverMetal/cache/guest_cache`，会黑屏 30–60 秒再出画面，属正常。
 - **存档**：每台机器各自新建（已验证全新用户目录下首次启动会自动创建新档并进入开场流程）；不会带上你的存档。
 
+## 发布用 DMG（已验证）
+
+- 产物：`~/Desktop/NFS Undercover.dmg`，格式 **UDBZ**（HFS+ + bzip2 -9，`hdiutil` 提供的最高压缩率只读格式），**6.75 GB**（7,249,901,715 字节；`.app` 为 8.8 GB，缩小约 24%），SHA-256 `667500171e6c9085d0673ee36dbf8e2aa01740cdd9727a3afc22288056acc731`。
+- 内容：`NFS Undercover.app`、`Applications -> /Applications` 快捷方式（可直接拖放安装）、`使用说明.txt`（UTF-8，含安装/Gatekeeper/首次启动/可选开关）。
+- 打包脚本：`tools/make_dmg.sh`（APFS clone 暂存 → `hdiutil create -volname "NFS Undercover" -srcfolder … -fs HFS+ -format UDBZ`）。
+- 验证（本机模拟「另一台电脑」）：
+  - `hdiutil verify` 校验 CRC32 通过；
+  - 只读挂载后 `codesign --verify --deep --strict` 通过（`valid on disk` / `satisfies its Designated Requirement`）；
+  - 从只读挂载卷用 `ditto` 复制 `.app` 到全新 Applications 目录（约 5 分 45 秒），再用全新空 `HOME` 启动：自动把 3.6 GB 缓存复制到新用户目录，日志出现 `NFSUC_WINDOW_TITLE=set` / `NFSUC_NATIVE_FULLSCREEN=active`，画面进入标题/载入画面并稳定 **60.00 fps**（2560×1440，MetalFX 1280×720→2560×1440，GPU 12.73 ms，App 1.15 GB）；应用目录内不产生任何文件，`codesign --verify --deep --strict` 仍通过。
+- 说明：UDBZ 顺序读约 17–25 MB/s（bzip2 解压开销），所以首次从 DMG 拖入「应用程序」约需 5–6 分钟；装好之后从本机磁盘运行与 DMG 无关，帧率不受影响。
+
 ## 已知问题
 
-- 驱动会把一份几 KB 的 `rexgpu-xenos-metal.log` 写进 `.app/Contents/MacOS/`（路径按可执行文件目录计算，无法用符号链接引出，`codesign` 会拒绝指向包外的链接）。跑过一次后 `codesign --verify` 会报封签失效，但 adhoc 签名仍可正常启动；参考成品 `极品飞车16：亡命狂飙(繁体中文版).app` 行为相同。
+- 应用未经 Apple 公证：从网络下载的 DMG 首次打开需右键「打开」或去隔离标记（见「分享给朋友」），应用本身为 adhoc 签名。
+- 在 `/Applications` 内以 adhoc 签名运行时，系统 Metal HUD 仍显示 `Game Mode: Off`（应用侧条件已全部满足，详见「关于游戏模式」）；不影响 60 fps 游玩。
 - `.app` 8.8 GB，构建时需要预留约 20 GB 空间（`game/` 5.1 GB + `iso_src/` 5.1 GB + ISO 5.4 GB + 构建目录）。
 - 首次进入新场景会有少量着色器预热开销（`--async_shader_compilation=false` 用首帧同步编译换全程不卡顿）。
 

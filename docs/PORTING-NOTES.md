@@ -178,3 +178,10 @@ ReX 的 SDL3 UI 从不隐藏系统指针，全屏游戏时箭头停在画面中�
 - 窗口标题在宿主 `CursorAutoHideTimer` 里通过 AppKit `-[NSWindow setTitle:]`（`NSString stringWithUTF8String:`）设为 `NFS Undercover`，取代 ReX UI 默认的 `<app_name> [rexglue-v0.13.1-Release]`；每次 tick 比较当前标题，被重置会自动改回。
 - 曾把包名、`CFBundleName`、`CFBundleDisplayName` 与窗口标题改为中文 `极品飞车12：无间风云`，但复测确认：非 ASCII 的 `CFBundleName` 会阻止 macOS 点亮游戏模式（`/tmp` 克隆测试里中文名 Game Mode Off、ASCII 名 On），而 `/Applications` 内 adhoc 副本即使全 ASCII 也仍是 Off。
 - 最终决定：全部改回 ASCII（`NFS Undercover.app`），用户接受英文游戏名与标题栏，换取在非 `/Applications` 路径或未来正式签名后能正常点亮游戏模式。改名后已复测：签名有效、无包内日志、`NFSUC_WINDOW_TITLE=set`、60 fps 稳定、`/Applications` 内 Game Mode 仍为 Off（与预期一致）。
+
+## 12. 发布 DMG
+
+- `tools/make_dmg.sh`：临时目录里放 `NFS Undercover.app`（`cp -Rc` APFS clone）、`Applications -> /Applications` 符号链接、`assets/使用说明.txt`，用 `hdiutil create -volname "NFS Undercover" -fs HFS+ -format UDBZ` 一步生成 UDBZ（bzip2 -9）只读镜像；`hdiutil create` 在 macOS 27 会提示改用 `diskutil image create`，但仍可用。
+- 结果 7,249,901,715 字节（约 6.75 GB），SHA-256 `667500171e6c9085d0673ee36dbf8e2aa01740cdd9727a3afc22288056acc731`。压缩率有限（8.8 GB → 6.75 GB）是因为主体是已压缩的游戏资源（ISO + 3.6 GB 高清缓存）。
+- 验证：`hdiutil verify` 通过；挂载为只读卷后 `codesign --verify --deep --strict` 通过；把 `.app` 从挂载卷 `ditto` 到模拟的新机器 Applications 目录（5 分 45 秒），以全新空 `HOME` 启动，缓存自动播种 3.6 GB、进入载入画面 60 fps，应用目录无新增文件，签名保持有效。
+- UDBZ 的代价是读取慢（顺序读约 17–25 MB/s，bzip2 解压单线程），只影响首次拖拽安装时间（5–6 分钟）；如更在意安装速度可把脚本里的 `UDBZ` 换成 `UDZO`（zlib -9）或 `ULFO`（LZFSE，最快，体积略大）。
