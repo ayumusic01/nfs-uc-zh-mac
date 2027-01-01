@@ -7,6 +7,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <filesystem>
@@ -439,6 +440,32 @@ void CursorAutoHideTimer(CFRunLoopTimerRef, void* info) {
   auto* st = static_cast<CursorAutoHideState*>(info);
   NfsucObjcId app_cls = reinterpret_cast<NfsucObjcId>(objc_getClass("NSApplication"));
   NfsucObjcId app = app_cls ? NfsucObjcMsg0(app_cls, "sharedApplication") : nullptr;
+  // Present the game title as the window title rather than the ReX build tag.
+  if (app) {
+    NfsucObjcId win = NfsucObjcMsg0(app, "mainWindow");
+    if (!win) win = NfsucObjcMsg0(app, "keyWindow");
+    if (win) {
+      static constexpr const char kWindowTitle[] = "极品飞车12：无间风云";
+      // kWindowTitle above encodes "极品飞车12：无间风云" (UTF-8).
+      NfsucObjcId cur = NfsucObjcMsg0(win, "title");
+      const char* cur_utf8 =
+          cur ? static_cast<const char*>(NfsucObjcMsg0(cur, "UTF8String")) : nullptr;
+      if (!cur_utf8 || std::strcmp(cur_utf8, kWindowTitle) != 0) {
+        NfsucObjcId str_cls = reinterpret_cast<NfsucObjcId>(objc_getClass("NSString"));
+        NfsucObjcId title =
+            str_cls ? NfsucObjcMsg1(str_cls, "stringWithUTF8String:", const_cast<char*>(kWindowTitle))
+                    : nullptr;
+        if (title) {
+          NfsucObjcVoidId(win, "setTitle:", title);
+          static bool reported = false;
+          if (!reported) {
+            reported = true;
+            std::cerr << "NFSUC_WINDOW_TITLE=set" << std::endl;
+          }
+        }
+      }
+    }
+  }
   const bool active = app && NfsucObjcBool0(app, "isActive");
   if (active) {
     auto hide = reinterpret_cast<bool (*)(void)>(dlsym(RTLD_DEFAULT, "SDL_HideCursor"));

@@ -4,7 +4,7 @@
 ReXGlue 0.13.1 runtime + XeniOS direct Metal driver (librexgpu-xenos-metal)
 + RemoteIO audio, statically recompiled game code (0.16.1 codegen function
 bodies to avoid the 0.13.1 bctr-switch codegen bug), embedded XSF ISO and HD
-guest cache.  Writes /Applications/极品飞车12：无间风云(Metal版).app and
+guest cache.  Writes /Applications/极品飞车12：无间风云.app and
 ad-hoc signs it.
 """
 
@@ -23,7 +23,7 @@ ICON = ASSETS / "AppIcon.icns"
 GUEST_CACHE = (
     Path.home() / "Library" / "Application Support" / "NFSUndercoverMetal" / "cache" / "guest_cache"
 )
-APP_NAME = "极品飞车12：无间风云(Metal版)"
+APP_NAME = "极品飞车12：无间风云"
 APP = Path("/Applications") / (APP_NAME + ".app")
 BUNDLE_ID = "com.native.nfsuc.undercover.metal"
 
@@ -62,7 +62,7 @@ PLIST = """<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleIdentifier</key><string>{bundle_id}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>NFSUC</string>
+  <key>CFBundleName</key><string>{name}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>
