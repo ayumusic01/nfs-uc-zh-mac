@@ -1,0 +1,10 @@
+[project]
+name = "nfsuc"
+sdk_version = "0.13.1"
+game_root = "../game"
+hook_sources = ["src"]
+
+[entrypoint]
+file_path = "../game/default.xex"
+out_directory_path = "generated/default"
+includes = []

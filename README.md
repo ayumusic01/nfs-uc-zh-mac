@@ -1,0 +1,230 @@
+# 极品飞车12：无间风云 — macOS Apple Silicon 原生移植版
+
+将 Xbox 360 版《Need for Speed: Undercover / 极品飞车12：无间风云》（繁体中文，Title ID `45410876`，Content Type `00007000` GOD，语言 ID `8`）**静态重编译为 macOS arm64 原生可执行文件**，不使用 CPU 模拟器、不使用 JIT。
+
+PowerPC 代码由 [ReXGlue](https://github.com/rexglue/rexglue-sdk) 预先翻译为 C++ 并编译成本机代码；图形通过 [XeniOS](https://github.com/xenios-jp/XeniOS) 的 Metal 后端（`librexgpu-xenos-metal.dylib`）直出 GPU；音频走 macOS RemoteIO；输入走 SDL3 HID。最终产物是一个自带全部游戏数据的 `.app`（约 8.8 GB），双击即玩。
+
+> **本仓库不包含任何游戏文件**：没有 ISO、GOD、XEX、音频、贴图、缓存或已编译的游戏二进制。仓库只包含构建配方、宿主代码、兼容补丁和打包脚本。你需要自己拥有合法游戏副本，并按下面的步骤生成镜像与编译。
+>
+> 剧透式结论：整个移植最关键的一处是 ReXGlue `0.13.1` 代码生成器的 `bctr` 跳转表 bug（读档必崩），修复办法是用 `0.16.1` 的 codegen 只替换函数体，详见 [docs/PORTING-NOTES.md](docs/PORTING-NOTES.md)。
+
+## 当前状态
+
+| 项目 | 状态 |
+| --- | --- |
+| 平台 | macOS 15+，Apple Silicon（arm64），仅 Metal |
+| 语言 / 存档 | 繁体中文（`kernel.user_language = 8`）；沿用 `~/Library/Application Support/nfsuc/user` 下的存档 |
+| 启动 / 流程 | 标题画面 → 读档 → 开场过场（片头字幕、海面、警车追逐）→ 暂停地图 → 高速公路警匪追逐，可正常游玩 |
+| 帧率 | 稳定 60 FPS（360 版 NTSC 60 Hz 垂直消隐节奏），GPU 约 13 ms/帧、占用约 70% |
+| 垂直同步 | 默认开启，且在宿主基线参数里钉死 `--metal_allow_tearing=false`（`CAMetalLayer.displaySyncEnabled = true`） |
+| 画质 | 原生 1280×720 渲染 + MetalFX 空间超分到 2560×1440 + FXAA + 16x 各向异性过滤（`--anisotropic_override=5`） |
+| 音频 / 输入 | RemoteIO 低延迟音频；SDL3 HID 手柄，支持键鼠映射（`--hid.mnk_mode=true`） |
+| 调试 HUD | 系统 Metal 性能 HUD（FPS / 帧时间 / GPU / MetalFX）**默认开启**；`NFSUC_METAL_HUD=0` 关闭 |
+| 应用 | `极品飞车12：无间风云(Metal版).app`，bundle id `com.native.nfsuc.undercover.metal`，adhoc 签名 |
+| 启动器 | `launch.sh`（在 `.app/Contents/MacOS`），日志写到 `~/Library/Application Support/NFSUndercoverMetal/logs/` |
+
+## 架构一览
+
+```
+GOD 容器 (Data0000..Data0031, 5.1 GB)
+   │  tools/god_extract.py            解析 SVOD 目录树，还原 89 个文件 / 5,420,757,184 字节
+   ▼
+game/{default.xex, Movies/, NFS/, $SystemUpdate/}
+   │  tools/xex_unpack.c              XEX2：AES-128 解密 + LZX 解压 → default.xex.plain (25 MB)
+   │  tools/make_iso.py               重封为 XSF 光盘镜像 nfsuc_zh.iso（88 个文件，5,413,652,480 字节）
+   ▼
+metal/generated/default/              ReXGlue codegen：约 11.96 万个 PPC → C++ 函数（243 个 .cpp）
+   │  metal/patch_generated.py        为 sub_82AC8730 添加 SEH/fiber 恢复入口
+   │  metal/tools_split_register.py   把 11.99 万条注册项拆成 48 个分片（否则 -O2 编译要 28 分钟）
+   ▼
+clang -O2 → metal/build/nfsuc         单个 102 MB arm64 可执行文件（含全部重编译游戏代码）
+   ▼
+package_app.py                       打包 ISO + 高清缓存 + 18 个运行时 dylib + launch.sh → .app
+```
+
+运行期结构：单进程、无模拟器。`nfsuc` 内部只有四类东西 —— 重编译后的游戏代码、ReX 运行时（xboxkrnl HLE、内存、线程/纤程）、XeniOS Metal GPU 驱动、音频/输入/文件系统适配。详见 [docs/PORTING-NOTES.md](docs/PORTING-NOTES.md)。
+
+## 目录布局约定
+
+本仓库就是项目根目录（`git clone` 后直接往里放生成物即可）：
+
+```
+<project>/                      # 本仓库
+├── tools/
+│   ├── god_extract.py          # GOD/SVOD 解包 → 文件树
+│   ├── xex_unpack.c            # XEX2 解密解压（需 libmspack + OpenSSL）
+│   ├── make_iso.py             # 文件树 → XSF ISO
+│   └── extract_cache.py        # 还原 HD 缓存 guest_cache（需 FileNames.list，可选）
+├── metal/
+│   ├── CMakeLists.txt
+│   ├── nfsuc_manifest.toml     # rexglue codegen 清单
+│   ├── patch_generated.py      # 代码生成后补丁（SEH 恢复入口）
+│   ├── tools_split_register.py # 注册表分片
+│   ├── src/                    # main.cpp / game_fixes.cpp / game_fibers.cpp / register_chunks/
+│   ├── generated/default/      # codegen 产物（生成物，不入库）
+│   └── build/                  # 构建目录（不入库）
+├── runtime/                    # 18 个运行期 dylib（不入库，来自 XeniOS/参考成品）
+├── ref016/                     # 0.16.1 codegen 工作目录（生成物，不入库）
+├── build_assets/               # make_icon.swift → AppIcon.icns（icns 不入库）
+├── nfsuc_zh.iso                # 生成的 XSF 镜像（不入库）
+└── package_app.py              # 打包自包含 .app
+```
+
+## 环境准备
+
+- Apple Silicon Mac，macOS 15 或更高；Xcode 命令行工具（`xcode-select --install`）；`cmake` + `ninja`；Python 3
+- [ReXGlue 0.13.1](https://github.com/rexglue/rexglue-sdk/releases/tag/v0.13.1) macOS arm64 SDK，解压到 `sdk/0.13.1/mac-arm64/`（需含 `bin/rexglue`、`lib/cmake/rexglue`、`lib/librex*.dylib`）
+- ReXGlue **0.16.1** macOS arm64 SDK，解压到 `sdk/0.16.1/mac-arm64/`（只用来跑 codegen）
+- 18 个运行期 dylib 放进 `runtime/`（`librexgpu-xenos-metal.dylib` 必须是 0.13.1 ABI，其余 `librex*.dylib`、`libSDL3.0.dylib`、`libTracyClient.dylib` 取自 XeniOS 或参考成品 app 的 `Contents/MacOS`；完整列表见 `package_app.py` 的 `REQUIRED_LIBS`）
+- [libmspack](https://github.com/kyz/libmspack) 源码（编译 `xex_unpack` 用）与 OpenSSL 头文件（`brew install openssl@4`）
+- 自备的合法游戏副本：GOD 目录，内含头文件 `1039415210661CBBC9E4` 与 `1039415210661CBBC9E4.data/Data0000..Data0031`
+
+校验用哈希（`default.xex`）：
+
+| 文件 | 大小 | SHA-256 |
+| --- | --- | --- |
+| `default.xex`（GOD 内原始加密 XEX） | 6,914,048 | `bca3ede82060ab9a03e12cbaf3930fbdb4f6c6dc199176d7d23ca6d2d4bf9fde` |
+| `default.xex.plain`（解密解压后） | 25,034,752 | `61725cc2a2080c8d15b9729787931111ab1eecc999ad0aee304a9094c0f7d646` |
+
+## 构建步骤
+
+以下命令都在项目根目录执行。
+
+### 1. 解包 GOD，得到文件树
+
+```sh
+python3 tools/god_extract.py /path/to/NFSUC game
+# title=45410876 content_type=00007000 layout=XSF data_files=32 ...
+# entries=92 files=89 bytes=5420757184
+```
+
+### 2. 解密解压 XEX，并重封 ISO
+
+```sh
+# 编译 xex_unpack（libmspack 放 third_party/libmspack，路径按需调整）
+cc -O2 -I third_party -I /opt/homebrew/opt/openssl@4/include \
+   tools/xex_unpack.c \
+   third_party/libmspack/mspack/lzxd.c \
+   third_party/libmspack/mspack/system.c \
+   third_party/libmspack/mspack/crc32.c \
+   -L /opt/homebrew/opt/openssl@4/lib -lcrypto -o tools/xex_unpack
+
+./tools/xex_unpack game/default.xex game/default.xex.plain
+
+# 生成 ISO 用的源树：拷贝 game/ 但去掉 default.xex.plain
+mkdir -p iso_src && ditto game iso_src && rm -f iso_src/default.xex.plain
+python3 tools/make_iso.py iso_src nfsuc_zh.iso
+# wrote nfsuc_zh.iso (5413652480 bytes, 88 files, root=36)
+```
+
+> `default.xex` 必须保留**原始加密版**，ReXGlue 的 entrypoint 只有加 `.plain` 会报 `Unknown module magic 4D5A9000`；`.plain` 只用于人工核对与补丁分析。
+
+### 3. ReXGlue 0.13.1 codegen（生成骨架）
+
+```sh
+REX013="$PWD/sdk/0.13.1/mac-arm64"
+(cd metal && "$REX013/bin/rexglue" codegen nfsuc_manifest.toml)
+```
+
+产物落在 `metal/generated/default/`：243 个 `nfsuc_recomp.N.cpp`、243 个 `nfsuc_funcs.N.h`、`nfsuc_init.{h,cpp}`、`nfsuc_pch.h`、`nfsuc_register.cpp`、`sources.cmake` 等。
+
+### 4. 用 ReXGlue 0.16.1 的 codegen 函数体替换（修复 `bctr` 跳转表 bug）
+
+0.13.1 生成的函数体里，`switch` 形式的 `bctr` 跳转表只输出 `case 0`，`case 1..4` 落入 `default: __builtin_trap()`，游戏读到存档后走分支即触发 `SIGTRAP`（退出码 133）。0.16.1 的 codegen 输出完整跳转表，两版的函数集合、PCH 完全一致，因此可以只换函数体：
+
+```sh
+REX016="$PWD/sdk/0.16.1/mac-arm64"
+mkdir -p ref016/src && cp metal/nfsuc_manifest.toml ref016/
+(cd ref016 && "$REX016/bin/rexglue" codegen nfsuc_manifest.toml)
+
+# 只拷带编号的 recomp / funcs 文件，保留 0.13.1 的 init / register / nfsuc_funcs.h / pch
+cp ref016/generated/default/nfsuc_recomp.*.cpp metal/generated/default/
+cp ref016/generated/default/nfsuc_funcs.*.h  metal/generated/default/
+```
+
+### 5. 生成后补丁与注册表分片
+
+```sh
+cd metal
+python3 patch_generated.py generated/default   # 给 sub_82AC8730 加 SEH/fiber 恢复入口（幂等）
+python3 tools_split_register.py 48             # 11.99 万条 SetFunction 拆成 48 个分片
+cd ..
+```
+
+### 6. 编译链接
+
+```sh
+REX013="$PWD/sdk/0.13.1/mac-arm64"
+cmake -S metal -B metal/build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -Drexglue_DIR="$REX013/lib/cmake/rexglue" \
+  -DREXGLUE_RECOMP_OPTIMIZATION=O2
+ninja -C metal/build -j8
+# 8 核约 2 分 10 秒，产出 metal/build/nfsuc（约 102 MB）
+```
+
+### 7. 可选：还原高清缓存（`guest_cache`）
+
+Xbox 360 版会把部分高清资源缓存到硬盘，文件名是按 EA 路径哈希（`h = 33*h + byte`，大写）索引的。若能从 NFS 安装里拿到 `FileNames.list`，可以还原：
+
+```sh
+python3 tools/extract_cache.py --game-root game \
+  --names /path/to/FileNames.list \
+  --out "$HOME/Library/Application Support/NFSUndercoverMetal/cache/guest_cache"
+```
+
+拿不到也没关系：不打包缓存时游戏首次运行会自行重建（首次加载更慢、画质按运行时生成的缓存为准）。已有缓存约 3.6 GB。
+
+### 8. 图标与打包
+
+```sh
+cd build_assets && swift make_icon.swift icon_1024.png           # 画 1024 底图
+# 用 sips 生成全尺寸 iconset，再 iconutil -c icns AppIcon.iconset -o AppIcon.icns
+cd .. && python3 package_app.py
+# 生成 /Applications/极品飞车12：无间风云(Metal版).app 并 adhoc 签名
+```
+
+`package_app.py` 会把 `metal/build/nfsuc`、18 个 dylib、`nfsuc_zh.iso`、`guest_cache`、`AppIcon.icns`、`launch.sh` 一起塞进 `.app`，结尾 `codesign --force --sign -`。
+
+## 运行与调试
+
+直接双击 `.app` 即可。启动脚本关键行为：
+
+- 首次运行把 `Contents/Resources/guest_cache` **拷贝**（不是硬链接，避免写缓存破坏代码签名）到 `~/Library/Application Support/NFSUndercoverMetal/cache/guest_cache`
+- 默认 `MTL_HUD_ENABLED=1` 打开系统 Metal HUD，并 `defaults write com.native.nfsuc.undercover.metal MetalHUDForceEnabled -bool YES`
+- 切到支持目录再 `exec`，`--log_file` 指向支持目录，日志都在 `~/Library/Application Support/NFSUndercoverMetal/logs/`
+- 存档在 `~/Library/Application Support/nfsuc/user/...`（`app.root` 未变，可与旧进度共用）
+
+可用环境变量：
+
+| 变量 | 作用 |
+| --- | --- |
+| `NFSUC_METAL_HUD=0` | 关闭系统 Metal HUD（默认开） |
+| `NFSUC_METAL_ISO=/path/x.iso` | 覆盖游戏镜像路径（默认用 `.app` 自带的） |
+| `REX_METAL_OPTIONS` | 追加 / 覆盖 Metal 驱动参数（默认见 `main.cpp`：`--async_shader_compilation=false --metal_prebuild_stored_pipelines=true --metal_presenter_use_metalfx=true --postprocess_antialiasing=fxaa --anisotropic_override=5 --metal_allow_tearing=false`） |
+| `NFSUC_GPU_DRIVER=vulkan` | 诊断用：改用 Vulkan（MoltenVK）驱动 |
+| `NFSUC_PAD_FILE=/tmp/pad.txt` | 自动化测试：从文件读 16 位十六进制按键掩码注入手柄（`0010`=START，`1000`=A，`2000`=B…） |
+| `NFSUC_TRACE_FILES=1` / `NFSUC_TRACE_EXIT=1` / `NFSUC_TRACE_HOOKS=1` / `NFSUC_TRACE_INPUT=1` / `NFSUC_TRACE_FIBER=1` / `NFSUC_TRACE_STATE=1` / `NFSUC_METAL_DUMP_MOUNTS=1` 等 | 各类跟踪输出到 stderr 日志 |
+
+日志里的 `Strip merge: tiling session 0 of the frame failed …` 是 Xenos tiled 渲染目标在 Metal 上的预期降级提示，不是错误；`RSS_MB` 是宿主内存占用。旧版曾出现的 `__imp__sub_82633FD8+348` / `EXC_BAD_ACCESS` 是 GPU 写监视的可恢复页保护异常，同样是干扰项（详见 PORTING-NOTES）。
+
+## 实测数据
+
+- 标题画面与游戏中稳定 60.0 fps；Metal HUD 显示 Frame Interval 16.67 ms、GPU 13.25 ms、App 内存约 1.13 GB
+- MetalFX 1280×720 → 2560×1440，FXAA，16x 各向异性过滤
+- 宿主 RSS 约 780 MB；`.app` 8.8 GB（ISO 5.4 GB + 缓存 3.6 GB）；`nfsuc` 102 MB
+- 全量编译（8 核，-O2）约 2 分 10 秒；`.app` 启动到标题画面约 25 秒
+
+## 已知问题
+
+- 驱动会把一份几 KB 的 `rexgpu-xenos-metal.log` 写进 `.app/Contents/MacOS/`（路径按可执行文件目录计算，无法用符号链接引出，`codesign` 会拒绝指向包外的链接）。跑过一次后 `codesign --verify` 会报封签失效，但 adhoc 签名仍可正常启动；参考成品 `极品飞车16：亡命狂飙(繁体中文版).app` 行为相同。
+- `.app` 8.8 GB，构建时需要预留约 20 GB 空间（`game/` 5.1 GB + `iso_src/` 5.1 GB + ISO 5.4 GB + 构建目录）。
+- 首次进入新场景会有少量着色器预热开销（`--async_shader_compilation=false` 用首帧同步编译换全程不卡顿）。
+
+## 许可与致谢
+
+- 本仓库代码以 MIT 许可发布，见 [LICENSE](LICENSE)
+- [ReXGlue](https://github.com/rexglue/rexglue-sdk)（Xbox 360 → C++ 静态重编译框架）
+- [XeniOS](https://github.com/xenios-jp/XeniOS)（Metal 后端、RemoteIO 音频）
+- [Xenia](https://github.com/xenia-project/xenia)（GOD/SVOD 容器格式与 Xenos 命令参考）、[libmspack](https://github.com/kyz/libmspack)
+- [ayumusic01/nfs-the-run-mac](https://github.com/ayumusic01/nfs-the-run-mac)（极品飞车16 移植配方，本项目的宿主与打包结构参照）

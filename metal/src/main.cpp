@@ -1,0 +1,343 @@
+// Native macOS arm64 host for the statically recompiled NFS Undercover (45410876).
+// ReXGlue 0.13.1 + XeniOS direct Metal driver + RemoteIO audio driver,
+// matching the NFS: The Run (NFS16) port. No emulator is present.
+
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <dlfcn.h>
+#include <execinfo.h>
+#include <filesystem>
+#include <iostream>
+#include <mach-o/dyld.h>
+#include <mach/mach.h>
+#include <string>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <thread>
+
+#include <rex/app/title_app.h>
+#include <rex/apu/audio_system.h>
+#include <rex/filesystem/file_system.h>
+#include <rex/kernel/title_runtime.h>
+#include <rex/result.h>
+#include <rex/setting.h>
+#include <rex/settings_registry.h>
+
+#include "generated/default/nfsuc_init.h"
+
+void InstallGuestFiberHooks(rex::kernel::TitleRuntime& title);
+
+namespace fs = std::filesystem;
+
+static fs::path ExecutableDir() {
+  uint32_t size = 0;
+  _NSGetExecutablePath(nullptr, &size);
+  std::string buf(size, '\0');
+  if (_NSGetExecutablePath(buf.data(), &size) != 0) return fs::current_path();
+  return fs::path(buf).parent_path();
+}
+
+static bool IsDiscImage(const fs::path& p) {
+  std::error_code ec;
+  if (!fs::is_regular_file(p, ec)) return false;
+  if (p.extension() == ".iso") return true;
+  return false;
+}
+
+static fs::path ResolveGameRoot() {
+  if (const char* env = std::getenv("NFSUC_METAL_ISO")) {
+    if (IsDiscImage(env)) return fs::path(env);
+  }
+  fs::path exe = ExecutableDir();
+  fs::path bundled = exe.parent_path() / "Resources" / "nfsuc_zh.iso";
+  if (IsDiscImage(bundled)) return bundled;
+  fs::path sibling = exe / "nfsuc_zh.iso";
+  if (IsDiscImage(sibling)) return sibling;
+  return bundled;
+}
+
+static void ConfigureMetalOptions() {
+  // Same renderer options as the NFS16 Metal port: MetalFX upscaling, FXAA,
+  // anisotropic override, synchronous shader compilation on first use and
+  // prebuild of stored pipelines. REX_METAL_OPTIONS from the environment wins.
+  std::string base =
+      "--async_shader_compilation=false --metal_prebuild_stored_pipelines=true "
+      "--metal_presenter_use_metalfx=true --postprocess_antialiasing=fxaa "
+      "--anisotropic_override=5 "
+      // Vertical sync stays on: CAMetalLayer.displaySyncEnabled is left at its
+      // default (true) because metal_allow_tearing is pinned to false, so
+      // presents are paced by the display and never tear.
+      "--metal_allow_tearing=false";
+  if (const char* given = std::getenv("REX_METAL_OPTIONS"); given && *given) {
+    base += " ";
+    base += given;
+  }
+  setenv("REX_METAL_OPTIONS", base.c_str(), 1);
+}
+
+static void LockSettings() {
+  auto& reg = rex::GetSettingsRegistry();
+  const rex::SettingLayer layer = rex::SettingLayer::kLock;
+
+  (void)reg.SetText(layer, "kernel.user_language", "8");
+  (void)reg.SetText(layer, "kernel.user_country", "103");
+
+  const fs::path game_root = ResolveGameRoot();
+  if (!game_root.empty()) {
+    (void)reg.SetText(layer, "title.game_root", game_root.string());
+  }
+
+  // Separate support directory so this Metal build never shares saves or
+  // caches with the existing 0.16.1 Vulkan build.
+  if (const char* home = std::getenv("HOME")) {
+    const fs::path support =
+        fs::path(home) / "Library" / "Application Support" / "NFSUndercoverMetal";
+    std::error_code ec;
+    fs::create_directories(support, ec);
+    (void)reg.SetText(rex::SettingLayer::kTitle, "app.root", support.string());
+    const fs::path cache = support / "cache";
+    fs::create_directories(cache, ec);
+    (void)reg.SetText(rex::SettingLayer::kTitle, "app.cache_root", cache.string());
+    const fs::path metadata = support / "metadata";
+    fs::create_directories(metadata, ec);
+    (void)reg.SetText(rex::SettingLayer::kTitle, "title.metadata_root", metadata.string());
+  }
+
+  // Direct Metal through the XeniOS graphics driver (no Vulkan/MoltenVK).
+  // NFSUC_GPU_DRIVER is a diagnostic override (e.g. "vulkan") used when
+  // isolating driver-specific faults; the shipped default is Metal.
+  const char* gpu_driver = std::getenv("NFSUC_GPU_DRIVER");
+  (void)reg.SetText(layer, "gpu.driver", (gpu_driver && *gpu_driver) ? gpu_driver : "metal");
+  // RemoteIO-style ring-buffer audio driver, same as the NFS16 port.
+  (void)reg.SetText(layer, "apu.driver", "remoteio");
+  (void)reg.SetText(layer, "apu.force_stereo", "true");
+  (void)reg.SetText(rex::SettingLayer::kTitle, "apu.gain", "0.8");
+
+  (void)reg.SetText(rex::SettingLayer::kTitle, "hid.mnk_mode", "true");
+  (void)reg.SetText(rex::SettingLayer::kTitle, "hid.shared_pads", "true");
+}
+
+struct SavedSignal {
+  struct sigaction action{};
+  bool installed = false;
+};
+static SavedSignal g_sigbus;
+static SavedSignal g_sigsegv;
+static SavedSignal g_sigabrt;
+static SavedSignal g_sigtrap;
+static SavedSignal g_sigill;
+
+static void TermSignalHandler(int sig);
+static void AtExitHook();
+
+static void SymbolizeCrash(int sig, siginfo_t* info, void* uctx) {
+  if (g_sigbus.installed || g_sigsegv.installed || g_sigabrt.installed) {
+    {
+      std::cerr << "NFSUC_METAL_SIGNAL=" << sig << std::endl;
+      auto* uc = static_cast<ucontext_t*>(uctx);
+      const uintptr_t pc = static_cast<uintptr_t>(uc->uc_mcontext->__ss.__pc);
+      Dl_info pc_info{};
+      if (dladdr(reinterpret_cast<void*>(pc), &pc_info)) {
+        std::cerr << "NFSUC_METAL_CRASH_PC=" << std::hex << pc << " fault=" << info->si_addr
+                  << " image=" << pc_info.dli_fname
+                  << " sym=" << (pc_info.dli_sname ? pc_info.dli_sname : "(none)") << std::dec
+                  << std::endl;
+      }
+    }
+    void* frames[32];
+    int n = backtrace(frames, 32);
+    for (int i = 0; i < n && i < 12; ++i) {
+      Dl_info fi{};
+      if (dladdr(frames[i], &fi) && fi.dli_sname) {
+        std::cerr << "NFSUC_METAL_FRAME[" << i << "]=" << fi.dli_sname << "+"
+                  << (reinterpret_cast<uintptr_t>(frames[i]) -
+                      reinterpret_cast<uintptr_t>(fi.dli_saddr))
+                  << " (" << fi.dli_fname << ")" << std::endl;
+      }
+    }
+  }
+  // Unclaimed signal: print diagnostics, then terminate through the default
+  // disposition so the process cannot spin retrying the faulting instruction.
+  struct sigaction dfl{};
+  dfl.sa_handler = SIG_DFL;
+  sigemptyset(&dfl.sa_mask);
+  sigaction(sig, &dfl, nullptr);
+  raise(sig);
+}
+
+static void InstallCrashSymbolizer() {
+  struct sigaction handler{};
+  handler.sa_sigaction = SymbolizeCrash;
+  sigemptyset(&handler.sa_mask);
+  handler.sa_flags = SA_SIGINFO;
+  sigaction(SIGBUS, &handler, &g_sigbus.action);
+  g_sigbus.installed = true;
+  sigaction(SIGSEGV, &handler, &g_sigsegv.action);
+  g_sigsegv.installed = true;
+  sigaction(SIGABRT, &handler, &g_sigabrt.action);
+  g_sigabrt.installed = true;
+  sigaction(SIGTRAP, &handler, &g_sigtrap.action);
+  g_sigtrap.installed = true;
+  sigaction(SIGILL, &handler, &g_sigill.action);
+  g_sigill.installed = true;
+
+  struct sigaction term{};
+  term.sa_handler = TermSignalHandler;
+  sigemptyset(&term.sa_mask);
+  sigaction(SIGTERM, &term, nullptr);
+  sigaction(SIGINT, &term, nullptr);
+  sigaction(SIGHUP, &term, nullptr);
+  std::atexit(AtExitHook);
+}
+
+static long long CurrentRSSMB() {
+  mach_task_basic_info info{};
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
+                reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS) {
+    return static_cast<long long>(info.resident_size / (1024 * 1024));
+  }
+  return -1;
+}
+
+static void DumpExitTrace(const char* tag) {
+  std::cerr << "NFSUC_METAL " << tag << " rss_mb=" << CurrentRSSMB() << std::endl;
+  void* frames[32];
+  const int n = backtrace(frames, 32);
+  for (int i = 1; i < n && i < 14; ++i) {
+    Dl_info fi{};
+    if (dladdr(frames[i], &fi) && fi.dli_sname) {
+      std::cerr << "NFSUC_METAL " << tag << " FRAME[" << i << "]=" << fi.dli_sname << "+"
+                << (reinterpret_cast<uintptr_t>(frames[i]) -
+                    reinterpret_cast<uintptr_t>(fi.dli_saddr)) << std::endl;
+    }
+  }
+}
+
+static void TermSignalHandler(int sig) {
+  DumpExitTrace(sig == SIGTERM ? "SIGTERM" : (sig == SIGINT ? "SIGINT" : "SIGHUP"));
+  struct sigaction dfl{};
+  dfl.sa_handler = SIG_DFL;
+  sigemptyset(&dfl.sa_mask);
+  sigaction(sig, &dfl, nullptr);
+  raise(sig);
+}
+
+static void AtExitHook() { DumpExitTrace("ATEXIT"); }
+
+static std::atomic<bool> g_rss_stop{false};
+static void RssMonitor() {
+  while (!g_rss_stop.load()) {
+    std::this_thread::sleep_for(std::chrono::seconds(2));
+    std::cerr << "NFSUC_METAL RSS_MB=" << CurrentRSSMB() << std::endl;
+  }
+}
+
+extern "C" void _exit(int status) {
+  DumpExitTrace("_EXIT");
+  std::cerr << "NFSUC_METAL _EXIT status=" << status << std::endl;
+  if (auto fn = reinterpret_cast<void (*)(int)>(dlsym(RTLD_NEXT, "_exit"))) fn(status);
+  syscall(SYS_exit, status);
+  __builtin_unreachable();
+}
+
+extern "C" void exit(int status) {
+  DumpExitTrace("EXIT");
+  std::cerr << "NFSUC_METAL EXIT status=" << status << std::endl;
+  if (auto fn = reinterpret_cast<void (*)(int)>(dlsym(RTLD_NEXT, "exit"))) fn(status);
+  syscall(SYS_exit, status);
+  __builtin_unreachable();
+}
+
+#define NFSUC_DYLD_INTERPOSE(repl, replacee)                                   \
+  __attribute__((used)) static struct { const void* fn; const void* sym; }     \
+  _nfsuc_interpose_##replacee __attribute__((section("__DATA,__interpose"))) = \
+      { reinterpret_cast<const void*>(&repl),                                 \
+        reinterpret_cast<const void*>(&replacee) };
+
+
+extern "C" int kill(pid_t, int);
+extern "C" kern_return_t task_terminate(task_t);
+
+template <typename Fn>
+static Fn OrigSymbol(const char* name) {
+  return reinterpret_cast<Fn>(dlsym(RTLD_NEXT, name));
+}
+
+#define NFSUC_DEFINE_REX_HOOK(sym)                                            \
+  extern "C" void sym(PPCContext& ctx, u8* base) {                            \
+    DumpExitTrace("CALL " #sym);                                              \
+    if (auto fn = OrigSymbol<void (*)(PPCContext&, u8*)>(#sym)) fn(ctx, base);\
+  }
+
+NFSUC_DEFINE_REX_HOOK(__imp__KeBugCheck)
+NFSUC_DEFINE_REX_HOOK(__imp__KeBugCheckEx)
+NFSUC_DEFINE_REX_HOOK(__imp__XamLoaderTerminateTitle)
+NFSUC_DEFINE_REX_HOOK(__imp__HalReturnToFirmware)
+NFSUC_DEFINE_REX_HOOK(__imp__XamShowDirtyDiscErrorUI)
+#undef NFSUC_DEFINE_REX_HOOK
+extern "C" int nfsuc_hook_kill(pid_t pid, int sig) {
+  if (sig == SIGKILL || pid == getpid()) DumpExitTrace("CALL kill");
+  if (auto fn = OrigSymbol<int (*)(pid_t, int)>("kill")) return fn(pid, sig);
+  return -1;
+}
+extern "C" kern_return_t nfsuc_hook_task_terminate(task_t task) {
+  DumpExitTrace("CALL task_terminate");
+  if (auto fn = OrigSymbol<kern_return_t (*)(task_t)>("task_terminate")) return fn(task);
+  return KERN_FAILURE;
+}
+
+NFSUC_DYLD_INTERPOSE(nfsuc_hook_kill, kill)
+NFSUC_DYLD_INTERPOSE(nfsuc_hook_task_terminate, task_terminate)
+
+class NfsucMetalApp : public rex::app::TitleApp {
+ public:
+  NfsucMetalApp() : TitleApp("nfsuc", kPPCImageConfig) {}
+
+  rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
+    auto& files = title.GetFileSystem();
+    if (std::getenv("NFSUC_METAL_DUMP_MOUNTS")) {
+      for (const auto& m : files.GetMounts()) {
+        std::cerr << "NFSUC_METAL MOUNT path='" << m.path
+                  << "' src='" << m.source.string() << "'" << std::endl;
+      }
+    }
+    if (const char* home = std::getenv("HOME")) {
+      const fs::path guest_cache = fs::path(home) / "Library" / "Application Support" /
+                                   "NFSUndercoverMetal" / "cache" / "guest_cache";
+      std::error_code ec;
+      fs::create_directories(guest_cache, ec);
+      rex::filesystem::MountEntry entry;
+      entry.path = "cache:";
+      entry.type = rex::filesystem::ProviderType::kHostDirectory;
+      entry.source = guest_cache;
+      entry.flags = rex::filesystem::MountFlags::kWritable;
+      (void)files.Mount(entry);
+    }
+    InstallGuestFiberHooks(title);
+    return TitleApp::OnTitleLaunch(title);
+  }
+
+  void OnTitleExit(rex::kernel::TitleExitReason reason) override {
+    std::cerr << "NFSUC_METAL TITLE EXIT reason="
+              << rex::kernel::GetTitleExitReasonName(reason) << std::endl;
+    TitleApp::OnTitleExit(reason);
+  }
+};
+
+static int NfsucMetalMain(NfsucMetalApp& app, const rex::CLIArgList& args) {
+  ConfigureMetalOptions();
+  LockSettings();
+  if (app.Init(args)) {
+    InstallCrashSymbolizer();
+    std::thread rss_thread(RssMonitor);
+    if (app.LaunchTitle()) app.Run();
+    g_rss_stop.store(true);
+    rss_thread.join();
+  }
+  return app.Shutdown();
+}
+
+REX_TITLE_APP_MAIN(NfsucMetalApp, NfsucMetalMain)
