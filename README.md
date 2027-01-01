@@ -208,6 +208,7 @@ cd .. && python3 package_app.py
 | `NFSUC_METAL_HUD=0` | 关闭系统 Metal HUD（默认开） |
 | `NFSUC_NATIVE_FULLSCREEN=0` | 不自动进入原生全屏 Space（保留无边框窗口，游戏模式不会开启） |
 | `NFSUC_NO_LOG_REDIRECT=1` | 不把 stdout/stderr 重定向到日志文件（从终端调试用） |
+| `NFSUC_HIDE_CURSOR=0` | 不自动隐藏系统鼠标光标（默认：游戏为前台应用时隐藏，切到别的应用自动恢复） |
 | `NFSUC_METAL_ISO=/path/x.iso` | 覆盖游戏镜像路径（默认用 `.app` 自带的） |
 | `REX_METAL_OPTIONS` | 追加 / 覆盖 Metal 驱动参数（默认见 `main.cpp`：`--async_shader_compilation=false --metal_prebuild_stored_pipelines=true --metal_presenter_use_metalfx=true --postprocess_antialiasing=fxaa --anisotropic_override=5 --metal_allow_tearing=false`） |
 | `NFSUC_GPU_DRIVER=vulkan` | 诊断用：改用 Vulkan（MoltenVK）驱动 |

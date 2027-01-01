@@ -161,3 +161,7 @@ switch (ctx.ctr.u32) {
 - ReX UI 默认用 SDL3 创建铺满屏幕的窗口（`ui.fullscreen`），macOS 不把这种"无边框满屏"当作 full screen，因此 Game Mode 永远不亮。宿主在 `LockSettings()` 里设 `ui.fullscreen=false`，再用 `CFRunLoopTimer`（主 RunLoop，2 s 后）通过 ObjC runtime 调 `-[NSWindow toggleFullScreen:]`，把窗口送进原生全屏 Space。`NSWindow.isFullScreen` 在 macOS 27 SDK 已不存在，只能用 `styleMask & (1<<14)` 判断。
 - `CFBundleExecutable` 改为直接指向 `nfsuc`：原先 `launch.sh`（shell 脚本）`exec nfsuc` 的结构与 Apple 论坛所说"launcher app 启动另一个二进制时 Game Mode 不生效"一致；脚本里的职责（缓存播种、HUD 环境变量、日志重定向、ISO 查找）已搬进 `PrepareHostEnvironment()` / `ResolveGameRoot()`。
 - 游戏模式实测对照（macOS 27.3, M4）：最小样板 App（普通 NSWindow + MTKView 渲染 + 三个 plist 键 + toggleFullScreen）立刻出现 `Game Mode: On`，证明机器能力没问题；同一份 NFS UC `.app` 复制到 `/tmp` 或其他新路径也是 `Game Mode: On`；只有位于 `/Applications` 的 adhoc 副本始终 `Game Mode: Off`。过程中还验证了：中文 `CFBundleName` 会导致不亮（改成 ASCII 后中文目录名/中文 `CFBundleDisplayName` 都没问题）、`/Applications` 内换成全 ASCII 名称/全 ASCII 显示名/删除测试副本均无效、`lsregister -u/-f` 刷新注册无效、`spctl` 因本机 `override=security disabled` 不做实际拦截。结论是系统对 `/Applications` 下 adhoc 应用的额外 GamePolicy 判定，应用侧条件已全部满足。
+
+## 9. 鼠标光标自动隐藏
+
+ReX 的 SDL3 UI 从不隐藏系统指针，全屏游戏时箭头停在画面中间很碍事。宿主在 `ScheduleCursorAutoHide()` / `CursorAutoHideTimer`（主 RunLoop，150 ms 周期）里检查 `NSApp.isActive`：前台时调用 `SDL_HideCursor()`（对 SDL 状态幂等，多次调用安全），切到其他应用时调用 `SDL_ShowCursor()`，再切回来会重新隐藏；若取不到 SDL 符号则回退到平衡的 `[NSCursor hide]` / `[NSCursor unhide]`。`NFSUC_HIDE_CURSOR=0` 可关闭。日志会打印 `NFSUC_CURSOR=hidden` / `visible`。

@@ -396,6 +396,68 @@ void NfsucObjcVoidId(NfsucObjcId obj, const char* sel, NfsucObjcId arg) {
   if (obj && send) send(obj, sel_registerName(sel), arg);
 }
 
+bool NfsucObjcBool0(NfsucObjcId obj, const char* sel) {
+  using Fn = bool (*)(NfsucObjcId, void*);
+  static Fn send = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "objc_msgSend"));
+  return (obj && send) ? send(obj, sel_registerName(sel)) : false;
+}
+
+// ---------------------------------------------------------------------------
+// Hide the system mouse cursor while the game is the active application.
+//
+// ReX's SDL3 UI never hides the pointer, so the arrow sits in the middle of
+// the full-screen picture until it is pushed against a screen edge.  A small
+// main-run-loop timer asks SDL3 to hide the cursor while NSApp is active and
+// to show it again on deactivation (SDL tracks its own cursor visibility, so
+// repeated SDL_HideCursor calls are idempotent and always balanced).
+// NFSUC_HIDE_CURSOR=0 keeps the pointer visible.
+// ---------------------------------------------------------------------------
+struct CursorAutoHideState {
+  bool hidden = false;
+  bool via_sdl = false;
+};
+
+void CursorAutoHideTimer(CFRunLoopTimerRef, void* info) {
+  auto* st = static_cast<CursorAutoHideState*>(info);
+  NfsucObjcId app_cls = reinterpret_cast<NfsucObjcId>(objc_getClass("NSApplication"));
+  NfsucObjcId app = app_cls ? NfsucObjcMsg0(app_cls, "sharedApplication") : nullptr;
+  const bool active = app && NfsucObjcBool0(app, "isActive");
+  if (active) {
+    auto hide = reinterpret_cast<bool (*)(void)>(dlsym(RTLD_DEFAULT, "SDL_HideCursor"));
+    if (hide && hide()) {
+      if (!st->hidden || !st->via_sdl) {
+        std::cerr << "NFSUC_CURSOR=hidden" << std::endl;
+      }
+      st->hidden = true;
+      st->via_sdl = true;
+      return;
+    }
+    if (!st->hidden) {
+      if (NfsucObjcId cls = reinterpret_cast<NfsucObjcId>(objc_getClass("NSCursor"))) {
+        NfsucObjcMsg0(cls, "hide");
+        st->hidden = true;
+        st->via_sdl = false;
+        std::cerr << "NFSUC_CURSOR=hidden_nscursor" << std::endl;
+      }
+    }
+    return;
+  }
+  if (!st->hidden) return;
+  bool shown = false;
+  if (st->via_sdl) {
+    if (auto show = reinterpret_cast<bool (*)(void)>(dlsym(RTLD_DEFAULT, "SDL_ShowCursor"))) {
+      shown = show();
+    }
+  }
+  if (!shown) {
+    if (NfsucObjcId cls = reinterpret_cast<NfsucObjcId>(objc_getClass("NSCursor"))) {
+      NfsucObjcMsg0(cls, "unhide");
+    }
+  }
+  st->hidden = false;
+  std::cerr << "NFSUC_CURSOR=visible" << std::endl;
+}
+
 struct FullscreenPromotionState {
   int attempts = 0;
   bool requested = false;
@@ -442,6 +504,20 @@ void FullscreenPromotionTimer(CFRunLoopTimerRef timer, void* info) {
   std::cerr << "NFSUC_NATIVE_FULLSCREEN=requested style_mask=" << mask << std::endl;
 }
 }  // namespace
+
+static void ScheduleCursorAutoHide() {
+  if (const char* env = std::getenv("NFSUC_HIDE_CURSOR"); env && std::string(env) == "0") {
+    return;
+  }
+  static CursorAutoHideState state;
+  CFRunLoopTimerContext ctx{};
+  ctx.info = &state;
+  CFRunLoopTimerRef timer = CFRunLoopTimerCreate(nullptr, CFAbsoluteTimeGetCurrent() + 2.0, 0.15,
+                                                0, 0, &CursorAutoHideTimer, &ctx);
+  if (timer) {
+    CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
+  }
+}
 
 static void ScheduleNativeFullscreenPromotion() {
   if (const char* env = std::getenv("NFSUC_NATIVE_FULLSCREEN"); env && std::string(env) == "0") {
@@ -499,6 +575,7 @@ static int NfsucMetalMain(NfsucMetalApp& app, const rex::CLIArgList& args) {
   if (app.Init(args)) {
     InstallCrashSymbolizer();
     ScheduleNativeFullscreenPromotion();
+    ScheduleCursorAutoHide();
     std::thread rss_thread(RssMonitor);
     if (app.LaunchTitle()) app.Run();
     g_rss_stop.store(true);
