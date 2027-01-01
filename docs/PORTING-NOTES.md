@@ -165,3 +165,9 @@ switch (ctx.ctr.u32) {
 ## 9. 鼠标光标自动隐藏
 
 ReX 的 SDL3 UI 从不隐藏系统指针，全屏游戏时箭头停在画面中间很碍事。宿主在 `ScheduleCursorAutoHide()` / `CursorAutoHideTimer`（主 RunLoop，150 ms 周期）里检查 `NSApp.isActive`：前台时调用 `SDL_HideCursor()`（对 SDL 状态幂等，多次调用安全），切到其他应用时调用 `SDL_ShowCursor()`，再切回来会重新隐藏；若取不到 SDL 符号则回退到平衡的 `[NSCursor hide]` / `[NSCursor unhide]`。`NFSUC_HIDE_CURSOR=0` 可关闭。日志会打印 `NFSUC_CURSOR=hidden` / `visible`。
+
+## 10. 驱动日志移出签名包
+
+驱动的 `MetalDriver::Initialize` 会调用 `xe::InitializeLogging("rexgpu-xenos-metal")`，在该函数里优先读取导出变量 `cvars::log_file`（`_ZN5cvars8log_fileE`，std::string）；为空才回落到 `<可执行文件目录>/{app_name}.log`。它读这个变量发生在解析 `REX_METAL_OPTIONS` 之前，所以靠选项/命令行无法改落点。
+
+宿主在 `PrepareHostEnvironment()` 中先 `dlopen` 本包的 `librexgpu-xenos-metal.dylib`，通过 `dlsym("_ZN5cvars8log_fileE")` 取得该 `std::string` 并写入 `~/Library/Application Support/NFSUndercoverMetal/logs/rexgpu-xenos-metal.log`，之后 `app.Init` 才真正初始化 GPU 驱动。效果：驱动日志不再写进 `.app/Contents/MacOS/`，应用运行后 `codesign --verify --deep --strict` 仍通过（此前每次运行都会因新增 `rexgpu-xenos-metal.log` 导致 `a sealed resource is missing or invalid`）。

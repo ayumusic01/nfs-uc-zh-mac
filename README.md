@@ -199,7 +199,8 @@ cd .. && python3 package_app.py
 - 默认 `setenv("MTL_HUD_ENABLED", "1")` 打开系统 Metal HUD
 - `stdout/stderr` 重定向到 `~/Library/Application Support/NFSUndercoverMetal/logs/nfsuc_metal_stderr.log`（`NFSUC_NO_LOG_REDIRECT=1` 可禁用）
 - 以普通窗口启动（`ui.fullscreen=false`），约 2 秒后由 CFRunLoop 定时器把窗口 `toggleFullScreen:` 进原生全屏 Space（这是系统启用游戏模式的前提）
-- 存档在 `~/Library/Application Support/nfsuc/user/...`（`app.root` 未变，可与旧进度共用）；驱动自己的 `rexgpu-xenos-metal.log` 会写在 `.app/Contents/MacOS/`（参考成品相同行为）
+- 存档在 `~/Library/Application Support/nfsuc/user/...`（`app.root` 未变，可与旧进度共用）
+- 驱动自己的 `rexgpu-xenos-metal.log` 也被重定向到 `~/Library/Application Support/NFSUndercoverMetal/logs/`（宿主在 `PrepareHostEnvironment()` 里预先加载驱动并把其导出 cvar `cvars::log_file` 指到该目录），所以运行不再往 `.app` 包里写文件，`codesign --verify --deep --strict` 在运行前后都保持有效
 
 可用环境变量：
 

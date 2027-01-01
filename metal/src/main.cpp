@@ -81,6 +81,23 @@ static void ConfigureMetalOptions() {
   setenv("REX_METAL_OPTIONS", base.c_str(), 1);
 }
 
+// The Metal driver initializes its own file log at
+// <executable folder>/rexgpu-xenos-metal.log before it reads REX_METAL_OPTIONS.
+// Writing that file into the signed bundle invalidates the code signature on
+// every launch, so preload the driver here and point its exported cvar
+// `cvars::log_file` at the writable support directory first.
+static void RedirectDriverLogToSupportDir(const fs::path& logs) {
+  const fs::path driver = ExecutableDir() / "librexgpu-xenos-metal.dylib";
+  std::error_code ec;
+  if (!fs::is_regular_file(driver, ec)) return;
+  void* handle = dlopen(driver.c_str(), RTLD_NOW | RTLD_GLOBAL);
+  if (!handle) return;
+  auto cvar = reinterpret_cast<std::string*>(dlsym(handle, "_ZN5cvars8log_fileE"));
+  if (!cvar) cvar = reinterpret_cast<std::string*>(dlsym(handle, "__ZN5cvars8log_fileE"));
+  if (!cvar) return;
+  *cvar = (logs / "rexgpu-xenos-metal.log").string();
+}
+
 // Host-side replacement for the old launch.sh wrapper: the game binary is now
 // the bundle's CFBundleExecutable directly, which keeps LaunchServices /
 // gamepolicyd seeing a single game process (Game Mode is ignored for apps
@@ -93,6 +110,7 @@ static void PrepareHostEnvironment() {
   const fs::path logs = support / "logs";
   std::error_code ec;
   fs::create_directories(logs, ec);
+  RedirectDriverLogToSupportDir(logs);
 
   // System Metal HUD on by default; NFSUC_METAL_HUD=0 hides it.
   const char* hud = std::getenv("NFSUC_METAL_HUD");
