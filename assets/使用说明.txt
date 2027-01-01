@@ -26,7 +26,7 @@ NFS Undercover（极品飞车12：无间风云）macOS Apple Silicon 原生移�
 
 【画面与性能】
 - 1280×720 原生渲染 → MetalFX 超分 2560×1440 + FXAA + 16x 各向异性过滤
-- 稳定 60 FPS，垂直同步默认开启
+- 稳定 60 FPS（60 fps 限帧器节拍，与 XeniOS 默认一致）
 - 系统 Metal HUD 默认开启（左上角显示 FPS / GPU 时间 / Game Mode）
 
 【可选开关（终端，在命令前加 变量=值）】

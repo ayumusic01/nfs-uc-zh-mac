@@ -182,7 +182,7 @@ ReX 的 SDL3 UI 从不隐藏系统指针，全屏游戏时箭头停在画面中�
 ## 12. 发布 DMG
 
 - `tools/make_dmg.sh`：临时目录里放 `NFS Undercover.app`（`cp -Rc` APFS clone）、`Applications -> /Applications` 符号链接、`assets/使用说明.txt`，用 `hdiutil create -volname "NFS Undercover" -fs HFS+ -format UDBZ` 一步生成 UDBZ（bzip2 -9）只读镜像；`hdiutil create` 在 macOS 27 会提示改用 `diskutil image create`，但仍可用。
-- 结果 7,249,901,715 字节（约 6.75 GB），SHA-256 `667500171e6c9085d0673ee36dbf8e2aa01740cdd9727a3afc22288056acc731`。压缩率有限（8.8 GB → 6.75 GB）是因为主体是已压缩的游戏资源（ISO + 3.6 GB 高清缓存）。
+- 结果 7,243,407,047 字节（约 6.75 GB），SHA-256 `dae00494b9c799b8f6e1536bfcc3f5f488a47547626e2ef66148a328e470ad8e`。压缩率有限（8.8 GB → 6.75 GB）是因为主体是已压缩的游戏资源（ISO + 3.6 GB 高清缓存）。
 - 验证：`hdiutil verify` 通过；挂载为只读卷后 `codesign --verify --deep --strict` 通过；把 `.app` 从挂载卷 `ditto` 到模拟的新机器 Applications 目录（5 分 45 秒），以全新空 `HOME` 启动，缓存自动播种 3.6 GB、进入载入画面 60 fps，应用目录无新增文件，签名保持有效。
 - UDBZ 的代价是读取慢（顺序读约 17–25 MB/s，bzip2 解压单线程），只影响首次拖拽安装时间（5–6 分钟）；如更在意安装速度可把脚本里的 `UDBZ` 换成 `UDZO`（zlib -9）或 `ULFO`（LZFSE，最快，体积略大）。
 

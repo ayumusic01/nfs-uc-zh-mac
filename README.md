@@ -263,8 +263,9 @@ macOS 的游戏模式由系统（`gamepolicyd`）决定，应用侧只需满足 
 
 ## 发布用 DMG（已验证）
 
-- 产物：`~/Desktop/NFS Undercover.dmg`，格式 **UDBZ**（HFS+ + bzip2 -9，`hdiutil` 提供的最高压缩率只读格式），**6.75 GB**（7,249,901,715 字节；`.app` 为 8.8 GB，缩小约 24%），SHA-256 `667500171e6c9085d0673ee36dbf8e2aa01740cdd9727a3afc22288056acc731`。
+- 产物：`~/Desktop/NFS Undercover.dmg`，格式 **UDBZ**（HFS+ + bzip2 -9，`hdiutil` 提供的最高压缩率只读格式），**6.75 GB**（7,243,407,047 字节；`.app` 为 8.8 GB，缩小约 24%），SHA-256 `dae00494b9c799b8f6e1536bfcc3f5f488a47547626e2ef66148a328e470ad8e`。
 - 内容：`NFS Undercover.app`、`Applications -> /Applications` 快捷方式（可直接拖放安装）、`使用说明.txt`（UTF-8，含安装/Gatekeeper/首次启动/可选开关）。
+- 该 DMG 已包含「复杂场景掉帧修复」的 `nfsuc`（`occlusion_query=fast` / `async_shader_compilation=true` / `metal_allow_tearing=true` + `framerate_limit=60`），已验证卷内 `nfsuc` SHA-256 与 `/Applications` 安装版一致、`hdiutil verify` 通过。
 - 打包脚本：`tools/make_dmg.sh`（APFS clone 暂存 → `hdiutil create -volname "NFS Undercover" -srcfolder … -fs HFS+ -format UDBZ`）。
 - 验证（本机模拟「另一台电脑」）：
   - `hdiutil verify` 校验 CRC32 通过；
