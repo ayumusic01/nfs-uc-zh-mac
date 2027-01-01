@@ -157,10 +157,14 @@ cd ..
 REX013="$PWD/sdk/0.13.1/mac-arm64"
 cmake -S metal -B metal/build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
   -Drexglue_DIR="$REX013/lib/cmake/rexglue" \
   -DREXGLUE_RECOMP_OPTIMIZATION=O2
 ninja -C metal/build -j8
 # 8 核约 2 分 10 秒，产出 metal/build/nfsuc（约 102 MB）
+# 确认最低系统版本已降到 15.0（不写部署目标时 clang 会按当前系统 27.x 链接，
+# 朋友机器上的 macOS 15/16 会拒绝加载）：
+otool -l metal/build/nfsuc | grep -A4 LC_BUILD_VERSION
 ```
 
 ### 7. 可选：还原高清缓存（`guest_cache`）
@@ -214,6 +218,27 @@ cd .. && python3 package_app.py
 - MetalFX 1280×720 → 2560×1440，FXAA，16x 各向异性过滤
 - 宿主 RSS 约 780 MB；`.app` 8.8 GB（ISO 5.4 GB + 缓存 3.6 GB）；`nfsuc` 102 MB
 - 全量编译（8 核，-O2）约 2 分 10 秒；`.app` 启动到标题画面约 25 秒
+
+## 分享给朋友
+
+`.app` 是自包含的，但它是 adhoc 签名（未经 Apple 公证），跨机器分发有两个注意点：
+
+- **系统与硬件**：仅 arm64（Apple Silicon），macOS 15.0 及以上（`nfsuc` 的最低系统版本，已用 `-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0` 固定）；朋友机器需预留约 15 GB 空间（应用 8.8 GB + 首次启动拷贝 3.6 GB 缓存 + 存档），不需要任何额外依赖（只链接系统框架）。
+- **必须按应用包成 zip / dmg 传**，保留包内权限与结构，例如：
+
+  ```sh
+  ditto -c -k --keepParent "/Applications/极品飞车12：无间风云(Metal版).app" ~/Desktop/nfsuc-zh-mac.zip
+  # 或者 hdiutil create -volname NFS_UC -srcfolder "/Applications/…app" -ov -format UDZO ~/Desktop/nfsuc-zh-mac.dmg
+  ```
+
+- **Gatekeeper**：收到后先解压到 `/Applications`，再**右键 → 打开 → 仍要打开**（macOS 15 需到「系统设置 → 隐私与安全性 → 仍要打开」确认一次）；或先去掉隔离标记：
+
+  ```sh
+  xattr -dr com.apple.quarantine "/Applications/极品飞车12：无间风云(Metal版).app"
+  ```
+
+- **首次启动**：先把 3.6 GB 高清缓存拷贝到 `~/Library/Application Support/NFSUndercoverMetal/cache/guest_cache`，会黑屏 30–60 秒再出画面，属正常。
+- **存档**：每台机器各自新建（已验证全新用户目录下首次启动会自动创建新档并进入开场流程）；不会带上你的存档。
 
 ## 已知问题
 
