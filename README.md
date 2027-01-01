@@ -20,8 +20,9 @@ PowerPC 代码由 [ReXGlue](https://github.com/rexglue/rexglue-sdk) 预先翻译
 | 画质 | 原生 1280×720 渲染 + MetalFX 空间超分到 2560×1440 + FXAA + 16x 各向异性过滤（`--anisotropic_override=5`） |
 | 音频 / 输入 | RemoteIO 低延迟音频；SDL3 HID 手柄，支持键鼠映射（`--hid.mnk_mode=true`） |
 | 调试 HUD | 系统 Metal 性能 HUD（FPS / 帧时间 / GPU / MetalFX）**默认开启**；`NFSUC_METAL_HUD=0` 关闭 |
-| 应用 | `极品飞车12：无间风云(Metal版).app`，bundle id `com.native.nfsuc.undercover.metal`，adhoc 签名 |
-| 启动器 | `launch.sh`（在 `.app/Contents/MacOS`），日志写到 `~/Library/Application Support/NFSUndercoverMetal/logs/` |
+| 游戏模式 | 已声明 `LSApplicationCategoryType=games` + `GCSupportsGameMode` + `LSSupportsGameMode`，并自动进入原生全屏 Space；是否点亮由 macOS GamePolicy 决定（见「关于游戏模式」） |
+| 应用 | `极品飞车12：无间风云(Metal版).app`，bundle id `com.native.nfsuc.undercover.metal`，adhoc 签名；`CFBundleExecutable` 直接是 `nfsuc`（无脚本包装） |
+| 日志 / 支持目录 | `~/Library/Application Support/NFSUndercoverMetal/`（`logs/`、`cache/`、`metadata/`），由宿主 `PrepareHostEnvironment()` 处理 |
 
 ## 架构一览
 
@@ -188,22 +189,25 @@ cd .. && python3 package_app.py
 # 生成 /Applications/极品飞车12：无间风云(Metal版).app 并 adhoc 签名
 ```
 
-`package_app.py` 会把 `metal/build/nfsuc`、18 个 dylib、`nfsuc_zh.iso`、`guest_cache`、`AppIcon.icns`、`launch.sh` 一起塞进 `.app`，结尾 `codesign --force --sign -`。
+`package_app.py` 会把 `metal/build/nfsuc`、18 个 dylib、`nfsuc_zh.iso`、`guest_cache`、`AppIcon.icns` 一起塞进 `.app`，`CFBundleExecutable` 直接指向 `nfsuc`（不再用 shell 包装脚本：包装脚本 `exec` 别的二进制会让 LaunchServices / gamepolicyd 对"游戏进程"的识别与游戏模式失效），结尾 `codesign --force --sign -`。
 
 ## 运行与调试
 
-直接双击 `.app` 即可。启动脚本关键行为：
+直接双击 `.app` 即可。启动行为由宿主 `main.cpp` 的 `PrepareHostEnvironment()` 完成（不再有 `launch.sh`）：
 
 - 首次运行把 `Contents/Resources/guest_cache` **拷贝**（不是硬链接，避免写缓存破坏代码签名）到 `~/Library/Application Support/NFSUndercoverMetal/cache/guest_cache`
-- 默认 `MTL_HUD_ENABLED=1` 打开系统 Metal HUD，并 `defaults write com.native.nfsuc.undercover.metal MetalHUDForceEnabled -bool YES`
-- 切到支持目录再 `exec`，`--log_file` 指向支持目录，日志都在 `~/Library/Application Support/NFSUndercoverMetal/logs/`
-- 存档在 `~/Library/Application Support/nfsuc/user/...`（`app.root` 未变，可与旧进度共用）
+- 默认 `setenv("MTL_HUD_ENABLED", "1")` 打开系统 Metal HUD
+- `stdout/stderr` 重定向到 `~/Library/Application Support/NFSUndercoverMetal/logs/nfsuc_metal_stderr.log`（`NFSUC_NO_LOG_REDIRECT=1` 可禁用）
+- 以普通窗口启动（`ui.fullscreen=false`），约 2 秒后由 CFRunLoop 定时器把窗口 `toggleFullScreen:` 进原生全屏 Space（网络/时钟、并且是游戏模式的前提）
+- 存档在 `~/Library/Application Support/nfsuc/user/...`（`app.root` 未变，可与旧进度共用）；驱动自己的 `rexgpu-xenos-metal.log` 会写在 `.app/Contents/MacOS/`（参考成品相同行为）
 
 可用环境变量：
 
 | 变量 | 作用 |
 | --- | --- |
 | `NFSUC_METAL_HUD=0` | 关闭系统 Metal HUD（默认开） |
+| `NFSUC_NATIVE_FULLSCREEN=0` | 不自动进入原生全屏 Space（保留无边框窗口，游戏模式不会开启） |
+| `NFSUC_NO_LOG_REDIRECT=1` | 不把 stdout/stderr 重定向到日志文件（从终端调试用） |
 | `NFSUC_METAL_ISO=/path/x.iso` | 覆盖游戏镜像路径（默认用 `.app` 自带的） |
 | `REX_METAL_OPTIONS` | 追加 / 覆盖 Metal 驱动参数（默认见 `main.cpp`：`--async_shader_compilation=false --metal_prebuild_stored_pipelines=true --metal_presenter_use_metalfx=true --postprocess_antialiasing=fxaa --anisotropic_override=5 --metal_allow_tearing=false`） |
 | `NFSUC_GPU_DRIVER=vulkan` | 诊断用：改用 Vulkan（MoltenVK）驱动 |
@@ -218,6 +222,21 @@ cd .. && python3 package_app.py
 - MetalFX 1280×720 → 2560×1440，FXAA，16x 各向异性过滤
 - 宿主 RSS 约 780 MB；`.app` 8.8 GB（ISO 5.4 GB + 缓存 3.6 GB）；`nfsuc` 102 MB
 - 全量编译（8 核，-O2）约 2 分 10 秒；`.app` 启动到标题画面约 25 秒
+
+## 关于游戏模式（Game Mode）
+
+macOS 的游戏模式由系统（`gamepolicyd`）决定，应用侧只需满足 Apple 文档列出的条件：
+
+1. `Info.plist` 里 `LSApplicationCategoryType = public.app-category.games`；
+2. `GCSupportsGameMode = true`（macOS 14+）与新的 `LSSupportsGameMode = true`（macOS 26+）；
+3. 应用以**原生全屏 Space**（绿色按钮那种）全屏、处于最前台 —— 无边框满屏窗口不算；
+4. 游戏进程就是应用 bundle 的可执行文件（不能再套一层 `launch.sh` 去 `exec nfsuc`，否则会被当成"启动器 + 外部进程"）。
+
+本移植已全部满足：Info.plist 写入上述三个键（`CFBundleName` 用 ASCII 的 `NFSUC`，`CFBundleDisplayName` 保留中文名）；宿主在启动 2 秒后调用 AppKit `toggleFullScreen:` 进入原生全屏；bundle 可执行文件直接是 `nfsuc`。
+
+实测（macOS 27.3 / MacBook Air M4）：
+- 同一份 `.app` 复制到 `/tmp`（或带审计隔离的新路径）双击运行 → Metal HUD 显示 **Game Mode: On**，稳定 60 fps；
+- 装机在 `/Applications/极品飞车12：无间风云(Metal版).app` 的这份 → 上述条件、系统登记（`lsregister` 显示 `Game Mode: capable` / `Game Mode: capable can-change`）全部满足，但 HUD 仍显示 **Game Mode: Off**，系统没有给出可见原因。说明这是 macOS GamePolicy 侧对 `/Applications` 中 adhoc 签名应用的额外判定，应用侧无法再强制。功能上影响很小：本游戏本身锁 60 fps 垂直同步，GPU 每帧仅 7–17 ms，无游戏模式也能稳定满帧。
 
 ## 分享给朋友
 

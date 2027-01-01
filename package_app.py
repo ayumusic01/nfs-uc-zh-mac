@@ -49,43 +49,8 @@ REQUIRED_LIBS = [
     "librexxbdm.dylib",
 ]
 
-LAUNCHER = """#!/bin/sh
-# Native macOS arm64 port of Need for Speed: Undercover (45410876, zh-TW).
-# Statically recompiled Xbox 360 code (ReXGlue 0.13.1) + XeniOS direct Metal
-# graphics driver + RemoteIO audio.  No emulator is involved.
-set -e
-MACOS_DIR="$(cd "$(dirname "$0")" && pwd)"
-CONTENTS="$(cd "$MACOS_DIR/.." && pwd)"
-export NFSUC_METAL_ISO="${NFSUC_METAL_ISO:-$CONTENTS/Resources/nfsuc_zh.iso}"
-SUPPORT="$HOME/Library/Application Support/NFSUndercoverMetal"
-GUEST_CACHE="$SUPPORT/cache/guest_cache"
-if [ ! -f "$GUEST_CACHE/UI/SPLASHSCREEN.BIG" ] && [ -d "$CONTENTS/Resources/guest_cache" ]; then
-  mkdir -p "$GUEST_CACHE"
-  # Copy (not hardlink): the bundle is code-signed, so cache writes must never
-  # touch files inside it.
-  cp -R "$CONTENTS/Resources/guest_cache/." "$GUEST_CACHE/"
-fi
-# System Metal HUD (FPS / GPU / frame time overlay) is on by default; set
-# NFSUC_METAL_HUD=0 to hide it.
-defaults write com.native.nfsuc.undercover.metal MetalHUDForceEnabled -bool YES 2>/dev/null || true
-if [ "${NFSUC_METAL_HUD:-1}" != "0" ]; then
-  export MTL_HUD_ENABLED=1
-else
-  unset MTL_HUD_ENABLED
-fi
-LOG_DIR="$SUPPORT/logs"
-mkdir -p "$LOG_DIR" "$SUPPORT"
-# Run from the writable support directory so runtime logs written to the
-# current directory never land inside the signed bundle.
-cd "$SUPPORT"
-exec "$MACOS_DIR/nfsuc" \\
-  --gpu.driver=metal \\
-  --apu.driver=remoteio \\
-  --hid.mnk_mode=true \\
-  --hid.shared_pads=true \\
-  --log_file="$LOG_DIR/rexgpu-xenos-metal.log" \\
-  "$@" >>"$LOG_DIR/nfsuc_metal_stderr.log" 2>&1
-"""
+# The bundle executable is the game binary itself (no shell wrapper): a wrapper
+# that execs a different binary prevents macOS Game Mode from activating.
 
 PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -93,15 +58,18 @@ PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>zh_TW</string>
   <key>CFBundleDisplayName</key><string>{name}</string>
-  <key>CFBundleExecutable</key><string>launch.sh</string>
+  <key>CFBundleExecutable</key><string>nfsuc</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleIdentifier</key><string>{bundle_id}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>{name}</string>
+  <key>CFBundleName</key><string>NFSUC</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSArchitecturePriority</key><array><string>arm64</string></array>
+  <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
+  <key>GCSupportsGameMode</key><true/>
+  <key>LSSupportsGameMode</key><true/>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
@@ -138,10 +106,6 @@ def main() -> int:
         src = BUILD / lib if (BUILD / lib).is_file() else RUNTIME / lib
         shutil.copy2(src, macos / lib)
     (macos / "rexgpu-xenos-metal.log").unlink(missing_ok=True)
-
-    launch_sh = macos / "launch.sh"
-    launch_sh.write_text(LAUNCHER, encoding="utf-8")
-    launch_sh.chmod(0o755)
 
     (APP / "Contents" / "Info.plist").write_text(
         PLIST.format(name=APP_NAME, bundle_id=BUNDLE_ID), encoding="utf-8"

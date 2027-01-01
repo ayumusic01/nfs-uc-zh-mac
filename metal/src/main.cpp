@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
 #include <execinfo.h>
@@ -16,6 +17,9 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <thread>
+
+#include <CoreFoundation/CoreFoundation.h>
+#include <objc/runtime.h>
 
 #include <rex/app/title_app.h>
 #include <rex/apu/audio_system.h>
@@ -77,6 +81,62 @@ static void ConfigureMetalOptions() {
   setenv("REX_METAL_OPTIONS", base.c_str(), 1);
 }
 
+// Host-side replacement for the old launch.sh wrapper: the game binary is now
+// the bundle's CFBundleExecutable directly, which keeps LaunchServices /
+// gamepolicyd seeing a single game process (Game Mode is ignored for apps
+// whose bundle executable launches a different binary).
+static void PrepareHostEnvironment() {
+  const char* home_env = std::getenv("HOME");
+  if (!home_env || !*home_env) return;
+  const fs::path home(home_env);
+  const fs::path support = home / "Library" / "Application Support" / "NFSUndercoverMetal";
+  const fs::path logs = support / "logs";
+  std::error_code ec;
+  fs::create_directories(logs, ec);
+
+  // System Metal HUD on by default; NFSUC_METAL_HUD=0 hides it.
+  const char* hud = std::getenv("NFSUC_METAL_HUD");
+  if (!hud || std::string(hud) != "0") {
+    setenv("MTL_HUD_ENABLED", "1", 1);
+  }
+
+  // First run: seed the bundled HD guest cache into the writable support dir.
+  const fs::path guest_cache = support / "cache" / "guest_cache";
+  if (!fs::is_regular_file(guest_cache / "UI" / "SPLASHSCREEN.BIG", ec)) {
+    const fs::path bundled = ExecutableDir().parent_path() / "Resources" / "guest_cache";
+    if (fs::is_directory(bundled, ec)) {
+      std::cerr << "NFSUC_METAL seeding guest cache from bundle" << std::endl;
+      std::error_code cec;
+      fs::create_directories(guest_cache, cec);
+      for (auto it = fs::recursive_directory_iterator(
+               bundled, fs::directory_options::skip_permission_denied, cec);
+           it != fs::recursive_directory_iterator(); it.increment(cec)) {
+        const fs::path rel = fs::relative(it->path(), bundled, cec);
+        const fs::path dst = guest_cache / rel;
+        if (it->is_directory(cec)) {
+          fs::create_directories(dst, cec);
+        } else if (it->is_regular_file(cec)) {
+          fs::create_directories(dst.parent_path(), cec);
+          std::error_code copy_ec;
+          fs::copy_file(it->path(), dst, fs::copy_options::overwrite_existing, copy_ec);
+        }
+      }
+    }
+  }
+
+  // Redirect stdout/stderr to the support log (NFSUC_NO_LOG_REDIRECT=1 keeps
+  // the inherited console streams, e.g. for debugging from a terminal).
+  const char* no_redirect = std::getenv("NFSUC_NO_LOG_REDIRECT");
+  if (!no_redirect || std::string(no_redirect) != "1") {
+    const fs::path log = logs / "nfsuc_metal_stderr.log";
+    if (FILE* f = std::fopen(log.c_str(), "a")) {
+      dup2(fileno(f), STDERR_FILENO);
+      dup2(fileno(f), STDOUT_FILENO);
+      std::fclose(f);
+    }
+  }
+}
+
 static void LockSettings() {
   auto& reg = rex::GetSettingsRegistry();
   const rex::SettingLayer layer = rex::SettingLayer::kLock;
@@ -117,6 +177,10 @@ static void LockSettings() {
 
   (void)reg.SetText(rex::SettingLayer::kTitle, "hid.mnk_mode", "true");
   (void)reg.SetText(rex::SettingLayer::kTitle, "hid.shared_pads", "true");
+  // Start with a regular window; ScheduleNativeFullscreenPromotion() moves it
+  // into a native full-screen Space right after the title window appears,
+  // which is what macOS requires before it enables Game Mode.
+  (void)reg.SetText(rex::SettingLayer::kTitle, "ui.fullscreen", "false");
 }
 
 struct SavedSignal {
@@ -292,6 +356,107 @@ extern "C" kern_return_t nfsuc_hook_task_terminate(task_t task) {
 NFSUC_DYLD_INTERPOSE(nfsuc_hook_kill, kill)
 NFSUC_DYLD_INTERPOSE(nfsuc_hook_task_terminate, task_terminate)
 
+// ---------------------------------------------------------------------------
+// Native full-screen promotion so macOS Game Mode can engage.
+//
+// ReX's SDL3 UI opens a borderless window sized to the display; macOS only
+// treats a true full-screen Space as "full screen" for Game Mode, so the
+// system HUD keeps showing "Game Mode: OFF" even though the bundle declares
+// LSApplicationCategoryType=games and GCSupportsGameMode.  The host therefore
+// asks AppKit to move the UI window into a native full-screen Space once it
+// exists, which is what makes Game Mode activate automatically.
+// NFSUC_NATIVE_FULLSCREEN=0 keeps the plain borderless window.
+// ---------------------------------------------------------------------------
+namespace {
+using NfsucObjcId = void*;
+
+NfsucObjcId NfsucObjcMsg0(NfsucObjcId obj, const char* sel) {
+  using Fn = NfsucObjcId (*)(NfsucObjcId, void*);
+  static Fn send = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "objc_msgSend"));
+  return (obj && send) ? send(obj, sel_registerName(sel)) : nullptr;
+}
+NfsucObjcId NfsucObjcMsg1(NfsucObjcId obj, const char* sel, NfsucObjcId arg) {
+  using Fn = NfsucObjcId (*)(NfsucObjcId, void*, NfsucObjcId);
+  static Fn send = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "objc_msgSend"));
+  return (obj && send) ? send(obj, sel_registerName(sel), arg) : nullptr;
+}
+unsigned long NfsucObjcULong0(NfsucObjcId obj, const char* sel) {
+  using Fn = unsigned long (*)(NfsucObjcId, void*);
+  static Fn send = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "objc_msgSend"));
+  return (obj && send) ? send(obj, sel_registerName(sel)) : 0;
+}
+void NfsucObjcVoidULong(NfsucObjcId obj, const char* sel, unsigned long arg) {
+  using Fn = void (*)(NfsucObjcId, void*, unsigned long);
+  static Fn send = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "objc_msgSend"));
+  if (obj && send) send(obj, sel_registerName(sel), arg);
+}
+void NfsucObjcVoidId(NfsucObjcId obj, const char* sel, NfsucObjcId arg) {
+  using Fn = void (*)(NfsucObjcId, void*, NfsucObjcId);
+  static Fn send = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "objc_msgSend"));
+  if (obj && send) send(obj, sel_registerName(sel), arg);
+}
+
+struct FullscreenPromotionState {
+  int attempts = 0;
+  bool requested = false;
+  int ticks_after_request = 0;
+};
+
+void FullscreenPromotionTimer(CFRunLoopTimerRef timer, void* info) {
+  auto* st = static_cast<FullscreenPromotionState*>(info);
+  ++st->attempts;
+  NfsucObjcId cls = reinterpret_cast<NfsucObjcId>(objc_getClass("NSApplication"));
+  NfsucObjcId app = cls ? NfsucObjcMsg0(cls, "sharedApplication") : nullptr;
+  NfsucObjcId win = app ? NfsucObjcMsg0(app, "mainWindow") : nullptr;
+  if (!win && app) win = NfsucObjcMsg0(app, "keyWindow");
+  if (!win) {
+    if (st->attempts > 200) CFRunLoopTimerInvalidate(timer);
+    return;
+  }
+  const unsigned long mask = NfsucObjcULong0(win, "styleMask");
+  // NSWindowStyleMaskFullScreen (1 << 14).  -[NSWindow isFullScreen] no longer
+  // exists in the macOS 27 SDK, so the style mask is the reliable signal.
+  if ((mask & (1UL << 14)) != 0) {
+    if (st->requested) {
+      std::cerr << "NFSUC_NATIVE_FULLSCREEN=active" << std::endl;
+      st->requested = false;
+    }
+    CFRunLoopTimerInvalidate(timer);
+    return;
+  }
+  if (st->requested) {
+    if (++st->ticks_after_request > 40) {
+      std::cerr << "NFSUC_NATIVE_FULLSCREEN=not_activated" << std::endl;
+      CFRunLoopTimerInvalidate(timer);
+    }
+    return;
+  }
+  if ((mask & 1UL) == 0) {
+    // Borderless SDL window: give AppKit a full-screen capable style first.
+    NfsucObjcVoidULong(win, "setStyleMask:", mask | 15UL);
+  }
+  const unsigned long behavior = NfsucObjcULong0(win, "collectionBehavior");
+  NfsucObjcVoidULong(win, "setCollectionBehavior:", behavior | (1UL << 7));
+  NfsucObjcVoidId(win, "toggleFullScreen:", nullptr);
+  st->requested = true;
+  std::cerr << "NFSUC_NATIVE_FULLSCREEN=requested style_mask=" << mask << std::endl;
+}
+}  // namespace
+
+static void ScheduleNativeFullscreenPromotion() {
+  if (const char* env = std::getenv("NFSUC_NATIVE_FULLSCREEN"); env && std::string(env) == "0") {
+    return;
+  }
+  static FullscreenPromotionState state;
+  CFRunLoopTimerContext ctx{};
+  ctx.info = &state;
+  CFRunLoopTimerRef timer = CFRunLoopTimerCreate(nullptr, CFAbsoluteTimeGetCurrent() + 2.0, 0.25,
+                                                0, 0, &FullscreenPromotionTimer, &ctx);
+  if (timer) {
+    CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
+  }
+}
+
 class NfsucMetalApp : public rex::app::TitleApp {
  public:
   NfsucMetalApp() : TitleApp("nfsuc", kPPCImageConfig) {}
@@ -328,10 +493,12 @@ class NfsucMetalApp : public rex::app::TitleApp {
 };
 
 static int NfsucMetalMain(NfsucMetalApp& app, const rex::CLIArgList& args) {
+  PrepareHostEnvironment();
   ConfigureMetalOptions();
   LockSettings();
   if (app.Init(args)) {
     InstallCrashSymbolizer();
+    ScheduleNativeFullscreenPromotion();
     std::thread rss_thread(RssMonitor);
     if (app.LaunchTitle()) app.Run();
     g_rss_stop.store(true);
