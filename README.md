@@ -198,7 +198,7 @@ cd .. && python3 package_app.py
 - 首次运行把 `Contents/Resources/guest_cache` **拷贝**（不是硬链接，避免写缓存破坏代码签名）到 `~/Library/Application Support/NFSUndercoverMetal/cache/guest_cache`
 - 默认 `setenv("MTL_HUD_ENABLED", "1")` 打开系统 Metal HUD
 - `stdout/stderr` 重定向到 `~/Library/Application Support/NFSUndercoverMetal/logs/nfsuc_metal_stderr.log`（`NFSUC_NO_LOG_REDIRECT=1` 可禁用）
-- 以普通窗口启动（`ui.fullscreen=false`），约 2 秒后由 CFRunLoop 定时器把窗口 `toggleFullScreen:` 进原生全屏 Space（网络/时钟、并且是游戏模式的前提）
+- 以普通窗口启动（`ui.fullscreen=false`），约 2 秒后由 CFRunLoop 定时器把窗口 `toggleFullScreen:` 进原生全屏 Space（这是系统启用游戏模式的前提）
 - 存档在 `~/Library/Application Support/nfsuc/user/...`（`app.root` 未变，可与旧进度共用）；驱动自己的 `rexgpu-xenos-metal.log` 会写在 `.app/Contents/MacOS/`（参考成品相同行为）
 
 可用环境变量：
